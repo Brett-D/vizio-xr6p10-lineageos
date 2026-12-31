@@ -5,8 +5,9 @@
 The `validate` workflow runs on pushes and pull requests to `main` and on
 manual dispatch. It verifies all published manifest hashes, parses the pinned
 LineageOS manifest, replays the device and kernel/vendor patch series against
-the public base, and packages only public source and documentation as a
-GitHub Actions artifact. It does not access a tablet or proprietary inputs.
+the public base, tests the [Rust ROM assembler](assemble-rom.md), and packages
+only public source and documentation as a GitHub Actions artifact. It does not
+access a tablet or proprietary inputs.
 
 Run it locally on Linux:
 

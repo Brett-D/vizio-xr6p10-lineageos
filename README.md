@@ -18,6 +18,7 @@ These identifiers are build provenance, not permission to download or redistribu
 - [Kernel and vendor patch manifest](source/kernel/MANIFEST.md): public patches and the exact `9353c970` primary-only snapshot.
 - [Reproducible build recipe](source/build/BUILD.txt), [resolved LineageOS manifest](source/build/lineage-16.0-resolved.xml), and [artifact index](source/build/ARTIFACTS.txt).
 - [CI and self-hosted build](docs/ci.md): GitHub validates and packages public source; a separate opt-in self-hosted workflow builds from private stock inputs.
+- [ROM assembler](docs/assemble-rom.md): takes a user's own raw stock backup, prepares the private inputs, and builds `boot.img`, `system.img` and checksums locally.
 
 ## Recovery and safety
 
@@ -40,7 +41,7 @@ gh release create xr6p10-pie-YYYYMMDD \
   boot.img system.img SHA256SUMS
 ```
 
-Only add TWRP if its exact kernel source, GPL obligations, and device-tree/other component rights are verified; do not add stock or vendor firmware without explicit redistribution rights. The command is an example, not a claim that these binaries are available. If rights are unavailable, users must build locally and extract their own stock/vendor inputs. The public workflow does not upload a full ROM.
+Only add TWRP if its exact kernel source, GPL obligations, and device-tree/other component rights are verified; do not add stock or vendor firmware without explicit redistribution rights. The command is an example, not a claim that these binaries are available. If rights are unavailable, users must build locally and extract their own stock/vendor inputs. The public workflow does not upload a full ROM. See [exact rights blockers and public-license evidence](docs/redistribution.md); a public firmware match for one Adreno file does not clear the ROM.
 
 ## License
 

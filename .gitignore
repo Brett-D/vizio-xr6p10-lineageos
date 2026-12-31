@@ -1,5 +1,6 @@
 /publication-input/
 /private/
+/tools/rom-assembler/target/
 *.img
 *.bin
 *.apk

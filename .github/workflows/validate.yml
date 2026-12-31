@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test ROM assembler
+        run: cargo test --manifest-path tools/rom-assembler/Cargo.toml
       - name: Validate manifests, licenses and patch replay
         run: bash tools/validate-publication.sh
       - name: Package public source and documentation

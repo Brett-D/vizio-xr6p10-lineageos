@@ -1,0 +1,34 @@
+# What blocks public ROM distribution
+
+No public authorization covering the complete XR6P10 stock/vendor set was
+found. The project owner has not supplied a Vizio or Qualcomm grant for it.
+Publicly mirrored stock firmware or forum download links are not a license.
+The following are separate rights checks; a single GPL notice does not clear
+the complete ROM.
+
+| Component | Evidence and remaining blocker |
+| --- | --- |
+| `boot.img` and packed kernel | The [kernel packager](../source/kernel/patches/0001-Add-an-Android-9-kernel-build-for-the-XR6P10.patch) appends two Vizio DTBs from the stock kernel hash `5e39aac02cfabd963371e6749b95d13671e5245831d2aac9bd7bdfa1e51b84a6`. The packed kernel/DTB hash is `7e7ad6708b00807eb127794e5c1442e5923abcaec36ca969fe5593a2b15ea933`. No per-DTB redistribution grant or corresponding Vizio DTB source was verified. The LineageOS kernel is GPL-2.0-only; a binary distribution also needs corresponding source/config, patches, toolchain information and build/install materials. |
+| `system.img` vendor inputs | The [build recipe](../source/build/BUILD.txt) and [rights notes](../source/build/REDISTRIBUTION.txt) identify 82 checked stock inputs and 78 selected files for the current features, including firmware, graphics libraries, audio calibration and sensor/vendor executables. Matching hashes proves identity, not redistribution rights. |
+| Adreno A420 firmware | The stock `a420_pfp.fw` hash `cca23b697d4a08d8146893985f8196960106a936de74d9a60d6e70cca79d46eb` is byte-identical to the public [linux-firmware file](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a420_pfp.fw). [WHENCE](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/WHENCE) marks it redistributable under `LICENSE.qcom` and `NOTICE.qcom`; a [license mirror](https://github.com/chewitt/linux-firmware/blob/master/LICENSE.qcom) requires binary-only redistribution, Qualcomm-chipset use, inclusion of the license, and preservation of notices. The stock `a420_pm4.fw` hash `1ceae8d135274534f109d3cbc12d775cb6d8878e4cdb039a72f6aebf29528e98` differs from the current public file hash `52eced2d9a908651d3f34ad5f68fc5f17d2c46c00b20530bbf1bedd54e5d5512`; the match for PFP does not clear PM4. |
+| Other Qualcomm firmware | A [Qualcomm QCCSDK-QCC74x binary license](https://docs.qualcomm.com/bundle/publicresource/80-58740-7/topics/license-binaries.md) is explicitly for that SDK/product. It is not evidence for the XR6P10 WCNSS, audio or other stock blobs. No applicable per-file grant was verified for those. |
+| Vizio stock and TWRP | No Vizio authorization for redistribution of the stock images, DTBs, calibration or factory partitions was found. Public Vizio firmware mirrors are not authorization. The TWRP binary also needs matching recovery/kernel source and GPL compliance; its hash alone is not enough. |
+| APKs and transitive dependencies | [APK provenance](../source/build/APK-PROVENANCE.txt) identifies Apache-2.0 module notices but two launcher JARs without verified embedded license/notice provenance: `libGoogleFeed.jar` and `sysui_shared.jar`. The standalone APKs remain unpublished. |
+
+## Public distribution options
+
+1. **Recommended now:** publish source and the [ROM assembler](assemble-rom.md).
+   Each user supplies their own stock backup; the assembler builds private
+   `boot.img`/`system.img` and hashes locally. This avoids redistributing the
+   stock blobs or private calibration.
+2. **Public source delta:** the [kernel/vendor patch series](../source/kernel/MANIFEST.md)
+   and [build patches](../source/build/BUILD.txt) are already public. A binary
+   delta against the stock ROM has not been cleared: it could include
+   proprietary added bytes, and its base inputs still need rights. No
+   standalone open-source-only image has been verified to boot this tablet;
+   the current path uses stock DTBs and selected vendor inputs.
+3. **Public full ROM:** obtain explicit, component-specific redistribution
+   rights (or verify matching public licenses for every byte), preserve
+   notices, and provide corresponding GPL source/config/build materials.
+   Only then consider GitHub Releases. GitHub's 2 GiB per-asset limit is not
+   the blocker; the current sparse system image is about 614 MB.
