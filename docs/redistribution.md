@@ -12,8 +12,21 @@ the complete ROM.
 | `system.img` vendor inputs | The [build recipe](../source/build/BUILD.txt) and [rights notes](../source/build/REDISTRIBUTION.txt) identify 82 checked stock inputs and 78 selected files for the current features, including firmware, graphics libraries, audio calibration and sensor/vendor executables. Matching hashes proves identity, not redistribution rights. |
 | Adreno A420 firmware | The stock `a420_pfp.fw` hash `cca23b697d4a08d8146893985f8196960106a936de74d9a60d6e70cca79d46eb` is byte-identical to the public [linux-firmware file](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a420_pfp.fw). [WHENCE](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/WHENCE) marks it redistributable under `LICENSE.qcom` and `NOTICE.qcom`; a [license mirror](https://github.com/chewitt/linux-firmware/blob/master/LICENSE.qcom) requires binary-only redistribution, Qualcomm-chipset use, inclusion of the license, and preservation of notices. The stock `a420_pm4.fw` hash `1ceae8d135274534f109d3cbc12d775cb6d8878e4cdb039a72f6aebf29528e98` differs from the current public file hash `52eced2d9a908651d3f34ad5f68fc5f17d2c46c00b20530bbf1bedd54e5d5512`; the match for PFP does not clear PM4. |
 | Other Qualcomm firmware | A [Qualcomm QCCSDK-QCC74x binary license](https://docs.qualcomm.com/bundle/publicresource/80-58740-7/topics/license-binaries.md) is explicitly for that SDK/product. It is not evidence for the XR6P10 WCNSS, audio or other stock blobs. No applicable per-file grant was verified for those. |
-| Vizio stock and TWRP | No Vizio authorization for redistribution of the stock images, DTBs, calibration or factory partitions was found. Public Vizio firmware mirrors are not authorization. The TWRP binary also needs matching recovery/kernel source and GPL compliance; its hash alone is not enough. |
+| Vizio stock and TWRP | No Vizio authorization for redistribution of the stock images, DTBs, calibration or factory partitions was found. The public [Omni device configuration](https://github.com/deadman96385/android_device_vizio_XR6P10/blob/android-6.0/BoardConfig.mk) selects `device/vizio/XR6P10/kernel` and [its product](https://github.com/deadman96385/android_device_vizio_XR6P10/blob/android-6.0/omni_XR6P10.mk) copies that same prebuilt; the [tracked binary](https://github.com/deadman96385/android_device_vizio_XR6P10/blob/android-6.0/kernel) is 15,453,686 bytes, Git blob `4abb726d14c10d638e7955c653f0924ce5a114fc`. The exact `p21` build source, manifest, config, kernel and DTB provenance are not verified. [TWRP's upstream NOTICE](https://github.com/omnirom/android_bootable_recovery/blob/android-9.0/NOTICE) and [twrp.cpp](https://github.com/omnirom/android_bootable_recovery/blob/android-9.0/twrp.cpp) say GPL-3.0-or-later, not GPL-2.0-only; [Android.mk](https://github.com/omnirom/android_bootable_recovery/blob/android-9.0/Android.mk) is Apache-2.0, and dependencies can have other licenses. The Linux kernel is separately GPL-2.0-only. No public TWRP image is cleared by these notices. |
 | APKs and transitive dependencies | [APK provenance](../source/build/APK-PROVENANCE.txt) identifies Apache-2.0 module notices but two launcher JARs without verified embedded license/notice provenance: `libGoogleFeed.jar` and `sysui_shared.jar`. The standalone APKs remain unpublished. |
+
+The historical [AndroidFileHost upload](https://androidfilehost.com/?fid=1899786940962574376)
+by `deadman96385` lists `XR6P10-TWRP.zip`, 12.7 MB, MD5
+`7abffe2eaafac02e81fd26c17f54b306`, uploaded 2019-09-02. The author's
+[XDA thread](https://xdaforums.com/t/rom-twrp-root-vizio-smartcast-tablets.3984337/)
+and [page 2](https://xdaforums.com/t/rom-twrp-root-vizio-smartcast-tablets.3984337/page-2)
+provide historical context. The listing has no redistribution grant, SHA-256,
+source manifest or license evidence; it does not show that the ZIP contains
+the `p21` hash `f4e727b415f8cb48b79064b6878d5c2a643f888a4ede077a4bb2f64673369bd9`.
+The [device repository](https://github.com/deadman96385/android_device_vizio_XR6P10/tree/android-6.0)
+also has no repository-wide license or redistribution statement. Prior public
+availability is not permission to rehost. The original listing is linked
+for context only; the unverified binary is not published here.
 
 ## Public distribution options
 

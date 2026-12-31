@@ -26,6 +26,7 @@ These identifiers are build provenance, not permission to download or redistribu
 - Back up the device first. Keep the raw backups and any identifiers on your own storage; do not post them publicly.
 - The repository does not include a stock firmware download or an unrestricted recovery image.
 - Flashing the wrong image can make the tablet unbootable. Do not assume that an image built for another Vizio model, or a 64-bit draft, is compatible.
+- Follow the [complete backup, clean/dirty install, restore and stock-fastboot restrictions](docs/build-and-flash.md). The tested stock bootloader does not support `fastboot boot`, `continue` or `reboot`; do not assume it supports flashing.
 
 ## Releases
 
