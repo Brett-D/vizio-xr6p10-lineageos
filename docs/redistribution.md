@@ -6,6 +6,16 @@ Publicly mirrored stock firmware or forum download links are not a license.
 The following are separate rights checks; a single GPL notice does not clear
 the complete ROM.
 
+The owner explicitly selected `GPL-2.0-only` for original project work. That
+is recorded in [NOTICE.md](../NOTICE.md) and does not grant rights to
+third-party Qualcomm or Vizio blobs. The [GNU GPLv2 FAQ](https://www.gnu.org/licenses/old-licenses/gpl-2.0-faq.html#MereAggregation)
+describes mere aggregation as separate programs distributed side by side;
+it does not change their individual licenses. The Linux kernel
+[COPYING](https://github.com/LineageOS/android_kernel_cyanogen_msm8916/blob/lineage-16.0/COPYING)
+is GPL-2.0-only; source patches are public. The exact corresponding kernel
+source and build materials are needed for binary distribution, but are not
+permission to distribute embedded third-party firmware or Vizio DTBs.
+
 | Component | Evidence and remaining blocker |
 | --- | --- |
 | `boot.img` and packed kernel | The [kernel packager](../source/kernel/patches/0001-Add-an-Android-9-kernel-build-for-the-XR6P10.patch) appends two Vizio DTBs from the stock kernel hash `5e39aac02cfabd963371e6749b95d13671e5245831d2aac9bd7bdfa1e51b84a6`. The packed kernel/DTB hash is `7e7ad6708b00807eb127794e5c1442e5923abcaec36ca969fe5593a2b15ea933`. No per-DTB redistribution grant or corresponding Vizio DTB source was verified. The LineageOS kernel is GPL-2.0-only; a binary distribution also needs corresponding source/config, patches, toolchain information and build/install materials. |

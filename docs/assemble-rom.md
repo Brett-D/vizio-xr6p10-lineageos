@@ -55,3 +55,14 @@ The output is private, not a public release. Verify `SHA256SUMS` and the
 expanded system filesystem before flashing; see [flash and restore](build-and-flash.md).
 It is not byte-identical to the historical installed images: the public
 recipe documents the incremental build and historical repacking differences.
+
+## Standalone assembler binary
+
+A static Linux x86-64 executable for the assembler is also provided as an
+optional release asset; it is not a ROM or recovery image. It contains only
+this project-authored tool and Rust standard-library support, with no
+third-party Cargo dependencies. It was built with Rust 1.100.0 using
+`x86_64-unknown-linux-musl`. The corresponding source is in
+`tools/rom-assembler/` and [the repository](https://github.com/Brett-D/vizio-xr6p10-lineageos).
+It still needs a checkout of this repository to run the build script, plus
+`bash`, `sha256sum` and, for sparse stock system input, `simg2img`.
