@@ -1,0 +1,64 @@
+From 049de39376092582593d0726e250063c6833db90 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:52:42 -0800
+Subject: [PATCH 04/21] XR6P10: document verified stock image geometry and
+ service availability
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 27 +++++++++++++++++----------
+ 1 file changed, 17 insertions(+), 10 deletions(-)
+
+diff --git a/README.md b/README.md
+index 5c58fb10c0415a3eb41bf685f4b5bf829e182b86..da7e1acba208baf2c0394d1fa7973b0b1f19db97 100644
+--- a/README.md
++++ b/README.md
+@@ -59,9 +59,11 @@ The existing `kernel` is a 15,453,686-byte ARM zImage, SHA-256
+ Its release `3.10.49-gebb1e9d-00066-gb814194` matches stock. There are
+ 50 flattened device trees starting at byte 6,490,168. The two MSM8939
+ VIZIO-PSERIES variants include the NT35596 panel and SKUK sound card.
+-Keep the entire image intact; do not append another DTB. The page size
+-and load offsets come from the recovery tree, not a verified stock boot
+-header. The bootloader's DT selection and final ramdisk still need checking.
++The kernel payloads in the archived stock boot and recovery images match
++this file byte for byte. Both use a v0 header with 2048-byte pages, kernel
++address `0x80008000`, ramdisk `0x81000000` and tags `0x80000100`. Keep
++the entire image intact; do not append another DTB. This verifies the
++packing parameters, not bootloader acceptance of a new image.
+ 
+ 1. Obtain the matching Vizio kernel and module sources, including P-series
+    board changes. Recover the baseline with the kernel source's
+@@ -88,21 +90,26 @@ header. The bootloader's DT selection and final ramdisk still need checking.
+ No proprietary binaries are added to the product. The following are initial
+ software paths and hardware dependencies, not results of a device test.
+ 
+-The stock service `wcnss-service` reported `running`, but neither
+-`/system/bin/wcnss_service` nor `/system/bin/vm_bms` was in the readable
+-file inventory. Their absence from the capture does not establish that
+-they are missing on the tablet. `/system/etc/thermal-engine.conf` was
+-readable; a configuration file alone does not provide thermal control.
++The raw stock system image contains `/system/bin/wcnss_service`,
++`/system/bin/vm_bms`, `/system/vendor/bin/thermal-engine` and
++`/system/etc/thermal-engine.conf`. The earlier logical inventory missed
++both service binaries under `/system/bin`. Presence in the image does
++not establish Pie ABI compatibility or correct behavior with a new kernel.
+ 
+ | Area | Initial path and remaining work |
+ | --- | --- |
+-| Input | The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
++| Input | The P-series DT describes a FocalTech FT5446DQS at I2C address `0x38` with five contacts. The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+ | Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
+ | Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+-| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
++| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+ | Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
+ 
++Both stock boot and recovery pass `lpm_levels.sleep_disabled=1`. The
++stock post-boot script contains SoC-specific low-power transitions.
++Lineage does not run that script or force the initial sleep-disable flag;
++check early boot stability and suspend on the chosen kernel.
++
+ For 2 GiB RAM the product starts with `core_base` plus the Lineage mini
+ Wi-Fi tablet profile, not the phone or full app set. It omits the cellular
+ and print services from `core.mk`, uses the 2 GiB tablet heap profile and

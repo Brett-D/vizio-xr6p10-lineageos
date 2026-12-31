@@ -1,0 +1,53 @@
+From 0efc787322605c5c77a566ee9a4bc9cdce11dc21 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:51:25 -0800
+Subject: [PATCH 13/21] XR6P10: document the matching GPU and WLAN vendor
+ inputs
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/README.md b/README.md
+index fe517e20a75a4a28517d816321a88bc40f19e83c..c4a26aefb4d5db3ea2adf1fcba87b3f0a21bb43b 100644
+--- a/README.md
++++ b/README.md
+@@ -74,10 +74,12 @@ ramdisk, not the mounted system. Check the packed boot image for those
+ inputs and the unchanged Pie kernel, not just the system-side EGL files.
+ 
+ The default build does not require a vendor tree. For private hardware
+-builds, use the companion `vendor-port` extractor (revision `fd51521` or
++builds, use the companion `vendor-port` extractor (revision `1bff70e` or
+ later, including the SurfaceFlinger permission to follow `fb0/mdp`)
+ with a matching stock system image. Its output belongs at
+-`vendor/vizio/XR6P10` in the Lineage tree, outside this checkout. Do not
++`vendor/vizio/XR6P10` in the Lineage tree, outside this checkout. Regenerate
++into an empty directory when updating: the checked-in makefile template
++does not include the extractor's firmware and library copy rules. Do not
+ commit or distribute extracted files.
+ 
+ Set `XR6P10_VENDOR_FEATURES` before lunch and keep it set for the build.
+@@ -104,7 +106,9 @@ and feature-specific policy. Unset both variables before returning to the
+ default output and product. These switches are not hardware validation.
+ 
+ For `gpu wlan`, verify that the ramdisk retains the graphics policy and
+-includes rules for `/dev/wcnss_ctrl` and `/dev/wcnss_wlan`. The system
++has exactly the ION, KGSL, `wcnss_ctrl` and `wcnss_wlan` device rules in
++`/ueventd.qcom.rc`. Keep CPU startup in `/vendor/etc/init/xr6p10-cpu.rc`
++so it runs in the vendor init domain, not in `/init.qcom.rc`. The system
+ image must contain the Wi-Fi feature XML, HIDL service and manifest,
+ `wcnss_service`, supplicant, hostapd and the WCNSS firmware. Keep
+ `WCNSS_qcom_wlan_nv.bin` and `WCNSS_wlan_dictionary.dat` as links to
+@@ -146,8 +150,10 @@ build is `3.10.108-xr6p10+`, SHA-256
+ `7609ce39dca7dc323adb7d96cdd356a072859f4b26f11a11ccdce4397be061dc`.
+ It uses [Lineage MSM8916 sources](https://github.com/LineageOS/android_kernel_cyanogen_msm8916/tree/7ac9a15c)
+ with the XR6P10 configuration and patches, not an unmodified reference
+-kernel. The companion `kernel-port/README.md` at local revision `9f630b2`
++kernel. The companion `kernel-port/README.md` at local revision `1bff70e`
+ describes how to build and package it with both original P-series DTBs.
++Use the six-row battery table fix (`65bcdfa`) for new builds: the first
++kernel rejected the factory table and reported a fallback 50% charge.
+ The complete image already includes those DTBs.
+ 
+ The existing `kernel` is a 15,453,686-byte ARM zImage, SHA-256

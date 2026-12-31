@@ -1,0 +1,79 @@
+From e0d2fc3ec82d75caa0c340a4fc43b225ec2c3fb6 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:28:40 -0800
+Subject: [PATCH 02/21] XR6P10: align Pie mount behavior with the stock ramdisk
+
+Keep the stock system and userdata options, and use Pie nofail for the three volumes Vizio mounts independently of mount_all. Keep calibration read-only and document the charger and WCNSS dependencies.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md          | 26 +++++++++++++++++---------
+ rootdir/fstab.qcom | 11 ++++++-----
+ 2 files changed, 23 insertions(+), 14 deletions(-)
+
+diff --git a/README.md b/README.md
+index 30e4d21e9a5dba77d378094098b3638fed22503a..85e692b0b992e56686e5252bba7cf0441e5dd03c 100644
+--- a/README.md
++++ b/README.md
+@@ -41,10 +41,16 @@ to `/system/vendor`, not a Treble or system-as-root layout.
+ | userdata | 30 | 11339283968 | `/data`, ext4 |
+ 
+ These are measured partition capacities (512-byte sectors), not filesystem
+-sizes. The recovery tree suggests `encryptable=footer`; stock fstab and
+-the actual footer reservation remain unverified. The Pie fstab does not
+-request automatic formatting, and the product deliberately omits a userdata
+-image size. Do not use this build to migrate or decrypt existing data.
++sizes. Stock `/fstab.qcom` confirms `wait,check,encryptable=footer` for
++userdata, not its current encryption state or usable filesystem size.
++The Pie product neither requests automatic formatting nor builds a userdata
++image. Do not use it to migrate or decrypt existing data.
++
++Stock `init.target.rc` mounts cache, persist and firmware separately after
++`mount_all` so a failure does not prevent late-start services. The Pie
++fstab uses `nofail` for those three mounts only. Unlike stock, it keeps
++persist read-only and skips journal replay until calibration access is
++understood. The `modem` partition name does not imply a cellular radio.
+ 
+ ## Kernel gate
+ 
+@@ -86,13 +92,15 @@ software paths and hardware dependencies, not results of a device test.
+ | --- | --- |
+ | Input | The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+ | Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
+-| Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Validate WCNSS startup, `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the Wi-Fi HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
++| Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+-| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Check `battery`, `bms` and `usb` readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
+-| Other hardware | MPU6500 and TMD27713 sensors, Bluetooth and cameras are not integrated. Do not advertise these features before their services and policy are validated. |
++| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. In charger mode stock mounts system read-only and starts `vm_bms` and `qcom-post-boot`. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
++| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
+ 
+ For 2 GiB RAM the product starts with `core_base` plus the Lineage mini
+ Wi-Fi tablet profile, not the phone or full app set. It omits the cellular
+ and print services from `core.mk`, uses the 2 GiB tablet heap profile and
+-`speed-profile` for system server, and requests the stock 512 MiB zRAM size.
+-Measure memory pressure and graphics load before further tuning.
++`speed-profile` for system server, and requests the stock 512 MiB zRAM size
++once in `post-fs`. Stock sets swappiness to 100 and configures Qualcomm
++process reclaim after boot; measure pressure before applying these settings
++to Pie.
+diff --git a/rootdir/fstab.qcom b/rootdir/fstab.qcom
+index 937a9301f675c4293b0eb5c230bbdbac364a3edb..420c8b8c44cd9f6cc33ec69aeab91f1f75fed53e 100644
+--- a/rootdir/fstab.qcom
++++ b/rootdir/fstab.qcom
+@@ -1,9 +1,10 @@
+ # src                                        mount       type  mount flags                                               fs_mgr flags
+-/dev/block/bootdevice/by-name/system         /system     ext4  ro,discard                                                wait
+-/dev/block/bootdevice/by-name/cache          /cache      ext4  nosuid,nodev,noatime                                      wait,check
+-/dev/block/bootdevice/by-name/userdata       /data       ext4  nosuid,nodev,noatime,discard,noauto_da_alloc              wait,check,encryptable=footer
+-/dev/block/bootdevice/by-name/persist        /persist    ext4  ro,noload,nosuid,nodev,noexec                             wait
+-/dev/block/bootdevice/by-name/modem          /firmware   vfat  ro,nosuid,nodev,noexec,uid=1000,gid=1000,fmask=0337,dmask=0227,context=u:object_r:vendor_xr6p10_firmware:s0 wait
++/dev/block/bootdevice/by-name/system         /system     ext4  ro,barrier=1,discard                                      wait
++/dev/block/bootdevice/by-name/userdata       /data       ext4  nosuid,nodev,barrier=1,noauto_da_alloc,discard            wait,check,encryptable=footer
++# Stock init.target.rc mounts these separately so failure cannot block late_start.
++/dev/block/bootdevice/by-name/cache          /cache      ext4  nosuid,nodev,barrier=1                                    wait,nofail
++/dev/block/bootdevice/by-name/persist        /persist    ext4  ro,noload,nosuid,nodev,noexec,barrier=1                   wait,nofail
++/dev/block/bootdevice/by-name/modem          /firmware   vfat  ro,nosuid,nodev,noexec,shortname=lower,uid=1000,gid=1000,fmask=0337,dmask=0227,context=u:object_r:vendor_xr6p10_firmware:s0 wait,nofail
+ /dev/block/bootdevice/by-name/boot           /boot       emmc  defaults                                                  defaults
+ /dev/block/bootdevice/by-name/recovery       /recovery   emmc  defaults                                                  defaults
+ /dev/block/bootdevice/by-name/misc           /misc       emmc  defaults                                                  defaults

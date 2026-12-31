@@ -1,0 +1,144 @@
+From 1ffcd2a0da0bf30e736ee1cb7945507b1ab534c0 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:52:39 -0800
+Subject: [PATCH 18/21] XR6P10: add timed-output vibration, AVC decode and
+ stock peripheral features
+
+Keep the software decoder fallback and gate Venus on the matching GPU and vendor firmware. Declare five-finger input and Android accessory mode, microphone with CAF audio, and Wi-Fi Direct on Pronto.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ BoardConfig.mk                              |  4 +++
+ device.mk                                   | 33 +++++++++++++++++++--
+ permissions/android.hardware.microphone.xml |  4 +++
+ vibrator/manifest.xml                       | 11 +++++++
+ video/media_codecs.xml                      | 17 +++++++++++
+ 5 files changed, 67 insertions(+), 2 deletions(-)
+ create mode 100644 permissions/android.hardware.microphone.xml
+ create mode 100644 vibrator/manifest.xml
+ create mode 100644 video/media_codecs.xml
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index f1ba507498afc0561c2fe05653aa61627c1d7049..92fa8b4c505ea9bf6e5530a668b67b04f900e784 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -88,6 +88,10 @@ ifeq ($(XR6P10_TAP_TO_WAKE),true)
+ BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/power/sepolicy
+ endif
+ 
++ifeq ($(XR6P10_VIBRATOR),true)
++DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vibrator/manifest.xml
++endif
++
+ ifneq ($(filter gpu audio,$(XR6P10_VENDOR_FEATURES)),)
+ ifeq ($(wildcard $(TARGET_KERNEL_SOURCE)/Makefile),)
+ $(error XR6P10 gpu/audio require the patched kernel source at $(TARGET_KERNEL_SOURCE) for CAF headers)
+diff --git a/device.mk b/device.mk
+index 40cda4e7c5ddfc948034bac89db45691db50effa..271bc5a06b80ae3640451aed174ac268d8deb240 100644
+--- a/device.mk
++++ b/device.mk
+@@ -44,7 +44,20 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/keylayout/ft5x06_ts.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/ft5x06_ts.kl \
+     $(LOCAL_PATH)/keylayout/gpio-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/gpio-keys.kl \
+     $(LOCAL_PATH)/permissions/tablet.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/tablet.xml \
+-    frameworks/native/data/etc/android.hardware.touchscreen.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.xml
++    frameworks/native/data/etc/android.hardware.touchscreen.multitouch.jazzhand.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.multitouch.jazzhand.xml \
++    frameworks/native/data/etc/android.hardware.usb.accessory.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.usb.accessory.xml
++
++ifneq ($(filter wlan,$(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_COPY_FILES += \
++    frameworks/native/data/etc/android.hardware.wifi.direct.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.direct.xml
++endif
++
++ifeq ($(XR6P10_VIBRATOR),true)
++PRODUCT_PACKAGES += \
++    android.hardware.vibrator@1.0-impl \
++    android.hardware.vibrator@1.0-service \
++    vibrator.default
++endif
+ 
+ PRODUCT_PACKAGES += \
+     android.hardware.graphics.allocator@2.0-impl \
+@@ -117,8 +130,23 @@ PRODUCT_PACKAGES += \
+     android.hardware.audio.effect@2.0-impl \
+     audio.r_submix.default
+ 
++ifneq ($(filter video,$(XR6P10_VENDOR_FEATURES)),)
++ifeq ($(filter gpu,$(XR6P10_VENDOR_FEATURES)),)
++$(error XR6P10 video requires gpu for CAF gralloc and kernel headers)
++endif
++PRODUCT_PACKAGES += \
++    libc2dcolorconvert \
++    libOmxCore \
++    libOmxVdec \
++    libstagefrighthw
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/video/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml
++else
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml
++endif
++
+ PRODUCT_COPY_FILES += \
+-    $(LOCAL_PATH)/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml \
+     frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_audio.xml \
+     frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml
+ 
+@@ -130,6 +158,7 @@ PRODUCT_COPY_FILES += \
+ else
+ DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/audio/overlay
+ PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/permissions/android.hardware.microphone.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.microphone.xml \
+     frameworks/native/data/etc/android.hardware.audio.output.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.audio.output.xml
+ 
+ audio_effects := frameworks/base/data/sounds/effects/ogg
+diff --git a/permissions/android.hardware.microphone.xml b/permissions/android.hardware.microphone.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..b045b3fd825c1dc59941cb1dfd78b9489f3da5ff
+--- /dev/null
++++ b/permissions/android.hardware.microphone.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<permissions>
++    <feature name="android.hardware.microphone" />
++</permissions>
+diff --git a/vibrator/manifest.xml b/vibrator/manifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..744b809f02618b8ba3039dbead2646fb358b9513
+--- /dev/null
++++ b/vibrator/manifest.xml
+@@ -0,0 +1,11 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.vibrator</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IVibrator</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/video/media_codecs.xml b/video/media_codecs.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..6dc16ea3bf1e2d98280ee850592faf71e8010cfe
+--- /dev/null
++++ b/video/media_codecs.xml
+@@ -0,0 +1,17 @@
++<?xml version="1.0" encoding="utf-8"?>
++<MediaCodecs>
++    <Decoders>
++        <MediaCodec name="OMX.qcom.video.decoder.avc" type="video/avc">
++            <Quirk name="requires-allocate-on-input-ports" />
++            <Quirk name="requires-allocate-on-output-ports" />
++            <Limit name="size" min="64x64" max="1920x1088" />
++            <Limit name="alignment" value="2x2" />
++            <Limit name="block-size" value="16x16" />
++            <Limit name="blocks-per-second" range="1-244800" />
++            <Limit name="bitrate" range="1-20000000" />
++            <Feature name="adaptive-playback" />
++        </MediaCodec>
++    </Decoders>
++    <Include href="media_codecs_google_audio.xml" />
++    <Include href="media_codecs_google_video_le.xml" />
++</MediaCodecs>

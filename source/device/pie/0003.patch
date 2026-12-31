@@ -1,0 +1,36 @@
+From 37f77612a95087e93b4d0fe2ca8df80c5ea96908 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:32:14 -0800
+Subject: [PATCH 03/21] XR6P10: distinguish stock service declarations from
+ captured binaries
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index 85e692b0b992e56686e5252bba7cf0441e5dd03c..5c58fb10c0415a3eb41bf685f4b5bf829e182b86 100644
+--- a/README.md
++++ b/README.md
+@@ -88,13 +88,19 @@ header. The bootloader's DT selection and final ramdisk still need checking.
+ No proprietary binaries are added to the product. The following are initial
+ software paths and hardware dependencies, not results of a device test.
+ 
++The stock service `wcnss-service` reported `running`, but neither
++`/system/bin/wcnss_service` nor `/system/bin/vm_bms` was in the readable
++file inventory. Their absence from the capture does not establish that
++they are missing on the tablet. `/system/etc/thermal-engine.conf` was
++readable; a configuration file alone does not provide thermal control.
++
+ | Area | Initial path and remaining work |
+ | --- | --- |
+ | Input | The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+ | Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
+ | Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+-| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. In charger mode stock mounts system read-only and starts `vm_bms` and `qcom-post-boot`. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
++| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
+ | Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
+ 
+ For 2 GiB RAM the product starts with `core_base` plus the Lineage mini

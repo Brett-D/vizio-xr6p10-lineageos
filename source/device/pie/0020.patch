@@ -1,0 +1,137 @@
+From a266ea6c9d8a9f91b736e95d93458de18ca169ce Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:58:12 -0800
+Subject: [PATCH 20/21] XR6P10: expose the MPU6500 gyroscope and document the
+ combined hardware build
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 60 +++++++++++++++++++++++++++++++++++++++++++++----------
+ device.mk |  3 ++-
+ 2 files changed, 51 insertions(+), 12 deletions(-)
+
+diff --git a/README.md b/README.md
+index 6ea4c02e4a4361ced465cc14c4c3d6cc60b0b527..20eecf9cf39737d3669fe883e5f3149b94423687 100644
+--- a/README.md
++++ b/README.md
+@@ -94,16 +94,29 @@ lunch lineage_XR6P10-userdebug
+ m bootimage systemimage
+ ```
+ 
+-Supported names are `gpu`, `audio`, `thermal`, `battery`, `wlan` and `sensors`,
+-separated by spaces. `gpu` replaces the software graphics stack and
++Supported names are `gpu`, `audio`, `thermal`, `battery`, `wlan`, `sensors`,
++`bluetooth` and `video`, separated by spaces. `gpu` replaces the software graphics stack and
+ selects the OpenGL HWUI renderer at build time. `audio` replaces the
+ generic primary HAL and its policy. Both need the clean,
+ patched kernel source at `kernel/vizio/XR6P10` on a case-sensitive
+ filesystem for CAF headers. Leave `TARGET_KERNEL_CONFIG` unset: boot and
+ recovery still use the same prebuilt. `thermal`, `battery` and `wlan` do
+-not require that source. Only the generated tree supplies `ueventd.qcom.rc`
+-and feature-specific policy. Unset both variables before returning to the
+-default output and product. These switches are not hardware validation.
++not require that source. The generated tree supplies `ueventd.qcom.rc`.
++These switches are not hardware validation.
++
++For the combined build, use `vendor-port` revision `e7d18a6` or later and
++the matching kernel with the MPU6500, FT5x06, SKUK and TMD27713 patches.
++Set these variables before `lunch` instead of the GPU/WLAN example:
++
++```sh
++export OUT_DIR=out-xr6p10-combined
++export XR6P10_VENDOR_FEATURES='gpu wlan sensors audio bluetooth video'
++export XR6P10_TAP_TO_WAKE=true
++export XR6P10_TMD27713=true
++export XR6P10_VIBRATOR=true
++```
++
++Unset all five variables when switching back to the default product.
+ 
+ For `gpu wlan`, verify that the ramdisk retains the graphics policy and
+ has exactly the ION, KGSL, `wcnss_ctrl` and `wcnss_wlan` device rules in
+@@ -113,6 +126,28 @@ image must contain the Wi-Fi feature XML, HIDL service and manifest,
+ `wcnss_service`, supplicant, hostapd and the WCNSS firmware. Keep
+ `WCNSS_qcom_wlan_nv.bin` and `WCNSS_wlan_dictionary.dat` as links to
+ the tablet's own read-only `/persist`, not copied calibration data.
++Wi-Fi Direct uses `p2p0` and its own supplicant configuration; the
++station-only overlay deliberately disables P2P on `wlan0`.
++
++### Bluetooth, video and haptics
++
++`bluetooth` requires `wlan` for the shared Pronto firmware. The Bluetooth
++1.0 HAL uses CAF `libbt-vendor` and SMD channels 3 (commands) and 2 (ACL).
++`xr6p10-bt-init` reads the tablet's own nine-byte `/persist/.bt_nv.bin`
++and gives Pie a private text address in `/dev` for this boot only. It
++does not generate a substitute address. The HCI loader must succeed
++before reporting ready. Check discovery, LE scanning, reconnects and
++A2DP playback alongside Wi-Fi. Do not publish factory addresses or logs
++containing them.
++
++`video` requires `gpu`, the matching Venus firmware and `/dev/video32`.
++The CAF OMX plugin registers nonsecure AVC ahead of Google's software
++decoder. Verify actual decoder selection and playback at 1080p30; no
++hardware encoder, HEVC or secure playback is advertised here.
++
++`XR6P10_VIBRATOR=true` selects Pie's 1.0 service and `vibrator.default`
++for the QPNP timed-output node. Confirm a physical motor responds before
++assuming that driver registration means haptics work.
+ 
+ ### Speakers and wired headphones
+ 
+@@ -128,7 +163,8 @@ the low-latency path; deep-buffer playback uses a separate stream.
+ The headset jack reports Linux input switches, not an `h2w` switch.
+ Verify `msm8939-snd-card-skuk` in `/proc/asound/cards`, then check at
+ low volume that inserting headphones diverts audio from the speakers and
+-unplugging restores them. No microphone or low-latency feature is declared.
++unplugging restores them. Check recording with the built-in and wired
++headset microphone routes separately. No low-latency feature is declared.
+ 
+ ### Rotation and double-tap wake
+ 
+@@ -144,10 +180,10 @@ The `sensors` feature needs the private `sensors.native.so`,
+ `libcalmodule_common.so` and `libcalmodule_gyroscope.so` under `/vendor/lib`.
+ Pie supplies the multi-HAL wrapper and HIDL service. The MPU6500 must
+ register `accelerometer` and `gyroscope` input devices and the
+-`MPU6500-accel` and `MPU6500-gyro` sensor classes. Only the accelerometer
+-feature is declared for this chip. Auto-rotate defaults on for new users; existing users
+-retain their Display preference. Check `dumpsys sensorservice` for an
+-accelerometer and test portrait and landscape on hardware.
++`MPU6500-accel` and `MPU6500-gyro` sensor classes. Auto-rotate defaults
++on for new users; existing users retain their Display preference. Check
++`dumpsys sensorservice` for both sensors, verify gyroscope events and
++test portrait and landscape on hardware.
+ 
+ The optional power module forwards Android's **Tap to wake** preference
+ to `gesture_ft5x06/enable`. This requires firmware gesture support and
+@@ -250,6 +286,8 @@ its own mount and alias. Both select synchronous adb I/O for Linux 3.10.
+ On userdebug only, the legacy USB gadget maps the unsupported stock
+ `mtp,diag,adb` mode to `adb` without rewriting the saved preference.
+ Other USB modes and host authorization remain under platform control.
++The USB accessory feature is device mode, not OTG host support. Stock
++Vizio init explicitly excludes OTG, removable SD and SIM support.
+ 
+ ## Bring-up order
+ 
+@@ -269,7 +307,7 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | Wi-Fi | Advertised only with `wlan`. Pronto is built into the Pie kernel; do not load the stock module. The HAL selects station or AP mode through `/sys/module/wlan/parameters/fwpath`. Verify firmware startup, scanning and association on hardware. |
+ | Audio | The generic primary HAL has no physical output. The optional `audio` configuration targets speakers and the wired jack; verify both routes on hardware. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+-| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 support are optional. Bluetooth is not integrated. |
++| Other hardware | Stock `init.target.rc` explicitly notes no camera module. Stock advertises network location, not GPS. Neither P-series DTB has an NFC controller, and the stock kernel disables the NFC drivers. |
+ 
+ Lineage retains the stock `lpm_levels.sleep_disabled=1` for initial
+ bring-up. Unlike stock it has no post-boot low-power transition yet.
+diff --git a/device.mk b/device.mk
+index 2ae277def7e99347eef48eaf2e18ab1d832d0217..e5ac22eae868c7f36c96c447d34571d1eb560d4c 100644
+--- a/device.mk
++++ b/device.mk
+@@ -110,7 +110,8 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/sensors/hals.conf:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/hals.conf \
+     $(LOCAL_PATH)/sensors/calmodule.cfg:$(TARGET_COPY_OUT_VENDOR)/etc/calmodule.cfg \
+     $(LOCAL_PATH)/sensors/sensors.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-sensors.rc \
+-    frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml
++    frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml \
++    frameworks/native/data/etc/android.hardware.sensor.gyroscope.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.gyroscope.xml
+ endif
+ 
+ ifeq ($(XR6P10_TMD27713),true)

@@ -1,0 +1,1251 @@
+From 96718209d336cc49b74e7fc4b3e9dd65e24755f5 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:32:56 -0800
+Subject: [PATCH 02/37] XR6P10: add optional vendor support and Linux 6.12
+ notes
+
+Add an extractor that creates vendor/vizio/XR6P10 from the stock system image, with GPU, audio, thermal, battery and Wi-Fi support off by default. Each feature has its own enforcing SELinux policy. Untested on hardware.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |   4 +-
+ kernel-port/linux-6.12.md                     |  65 +++++
+ vendor-port/.gitattributes                    |   1 +
+ vendor-port/README.md                         |  78 ++++++
+ .../primary_audio_policy_configuration.xml    |  36 +++
+ .../configs/wpa_supplicant_overlay.conf       |   2 +
+ vendor-port/extractor/.gitignore              |   1 +
+ vendor-port/extractor/Cargo.lock              | 125 +++++++++
+ vendor-port/extractor/Cargo.toml              |   9 +
+ vendor-port/extractor/src/main.rs             | 251 ++++++++++++++++++
+ vendor-port/init/battery.rc                   |   5 +
+ vendor-port/init/thermal.rc                   |  11 +
+ vendor-port/init/ueventd.qcom.rc              |  10 +
+ vendor-port/init/wlan.rc                      |  21 ++
+ vendor-port/makefiles/Android.mk              |  14 +
+ vendor-port/makefiles/BoardConfigVendor.mk    |  45 ++++
+ vendor-port/makefiles/XR6P10-vendor.mk        |  49 ++++
+ vendor-port/manifests/gpu.xml                 |  11 +
+ vendor-port/manifests/wlan.xml                |  29 ++
+ vendor-port/proprietary-files.txt             |  79 ++++++
+ vendor-port/sepolicy/audio/file_contexts      |   1 +
+ vendor-port/sepolicy/battery/device.te        |   1 +
+ vendor-port/sepolicy/battery/file_contexts    |   2 +
+ vendor-port/sepolicy/battery/vm_bms.te        |   9 +
+ vendor-port/sepolicy/gpu/file.te              |   1 +
+ vendor-port/sepolicy/gpu/file_contexts        |   7 +
+ vendor-port/sepolicy/gpu/service.te           |   1 +
+ vendor-port/sepolicy/gpu/service_contexts     |   1 +
+ vendor-port/sepolicy/gpu/surfaceflinger.te    |   5 +
+ vendor-port/sepolicy/thermal/device.te        |   1 +
+ vendor-port/sepolicy/thermal/file.te          |   1 +
+ vendor-port/sepolicy/thermal/file_contexts    |   5 +
+ .../sepolicy/thermal/thermal_engine.te        |  27 ++
+ vendor-port/sepolicy/wlan/device.te           |   1 +
+ vendor-port/sepolicy/wlan/file.te             |   3 +
+ vendor-port/sepolicy/wlan/file_contexts       |   3 +
+ vendor-port/sepolicy/wlan/ueventd.te          |   2 +
+ vendor-port/sepolicy/wlan/wcnss_service.te    |  12 +
+ 38 files changed, 928 insertions(+), 1 deletion(-)
+ create mode 100644 kernel-port/linux-6.12.md
+ create mode 100644 vendor-port/.gitattributes
+ create mode 100644 vendor-port/README.md
+ create mode 100644 vendor-port/configs/primary_audio_policy_configuration.xml
+ create mode 100644 vendor-port/configs/wpa_supplicant_overlay.conf
+ create mode 100644 vendor-port/extractor/.gitignore
+ create mode 100644 vendor-port/extractor/Cargo.lock
+ create mode 100644 vendor-port/extractor/Cargo.toml
+ create mode 100644 vendor-port/extractor/src/main.rs
+ create mode 100644 vendor-port/init/battery.rc
+ create mode 100644 vendor-port/init/thermal.rc
+ create mode 100644 vendor-port/init/ueventd.qcom.rc
+ create mode 100644 vendor-port/init/wlan.rc
+ create mode 100644 vendor-port/makefiles/Android.mk
+ create mode 100644 vendor-port/makefiles/BoardConfigVendor.mk
+ create mode 100644 vendor-port/makefiles/XR6P10-vendor.mk
+ create mode 100644 vendor-port/manifests/gpu.xml
+ create mode 100644 vendor-port/manifests/wlan.xml
+ create mode 100644 vendor-port/proprietary-files.txt
+ create mode 100644 vendor-port/sepolicy/audio/file_contexts
+ create mode 100644 vendor-port/sepolicy/battery/device.te
+ create mode 100644 vendor-port/sepolicy/battery/file_contexts
+ create mode 100644 vendor-port/sepolicy/battery/vm_bms.te
+ create mode 100644 vendor-port/sepolicy/gpu/file.te
+ create mode 100644 vendor-port/sepolicy/gpu/file_contexts
+ create mode 100644 vendor-port/sepolicy/gpu/service.te
+ create mode 100644 vendor-port/sepolicy/gpu/service_contexts
+ create mode 100644 vendor-port/sepolicy/gpu/surfaceflinger.te
+ create mode 100644 vendor-port/sepolicy/thermal/device.te
+ create mode 100644 vendor-port/sepolicy/thermal/file.te
+ create mode 100644 vendor-port/sepolicy/thermal/file_contexts
+ create mode 100644 vendor-port/sepolicy/thermal/thermal_engine.te
+ create mode 100644 vendor-port/sepolicy/wlan/device.te
+ create mode 100644 vendor-port/sepolicy/wlan/file.te
+ create mode 100644 vendor-port/sepolicy/wlan/file_contexts
+ create mode 100644 vendor-port/sepolicy/wlan/ueventd.te
+ create mode 100644 vendor-port/sepolicy/wlan/wcnss_service.te
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 2a953cac402c5c37b5ea6bd01d6b7d6efd3e14db..81526cedff2963618bf5646fb094c27ab284919e 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -63,4 +63,6 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 
+ - There is no 3.10 driver for the TMD27713 light/proximity sensor.
+ - The device tree has two SoC revisions (0 and 3.0). Both are appended, because
+-  the tablet's revision is unknown.
+\ No newline at end of file
++  the tablet's revision is unknown.
++
++See [linux-6.12.md](linux-6.12.md) for the separate mainline port.
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e221f39b2fb2058e6c21658e6bee6340d40f08b
+--- /dev/null
++++ b/kernel-port/linux-6.12.md
+@@ -0,0 +1,65 @@
++# Linux 6.12 LTS port: starting point
++
++A separate, later project. The Android 9 ROM does not need it. Nothing here has
++been built or booted. Checked against Linux 6.12.123 and the stock device tree.
++
++## Base
++
++Upstream supports this chip in arm64 only. The 32-bit tree has no MSM8939 board,
++so start with a 64-bit kernel; it can still run the 32-bit Android userspace.
++Whether this bootloader can start a 64-bit kernel is unknown and is the first
++thing to test.
++
++Add `arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts`:
++
++- include `msm8939-pm8916.dtsi`;
++- use `apq8039-t2.dts` as the reference board;
++- `qcom,msm-id`: APQ8039 revisions 0 and 0x30000 (the tablet's revision is unknown);
++- `qcom,board-id = <0x1000b 7>, <0x2000b 7>`.
++
++Aim for a serial-free boot to a framebuffer console first, then eMMC and USB,
++then panel and touch, then GPU, audio and Wi-Fi.
++
++## Reserved memory
++
++| Region | Start | Size |
++|---|---|---|
++| Bootloader splash | `0x83000000` | `0x2000000` |
++| Secure and shared memory | `0x86000000` | `0x800000` |
++| Modem/ADSP | `0x86800000` | `0x5600000` |
++| Peripheral (Pronto, Venus) | `0x8be00000` | `0x600000` |
++| Crash log (our choice) | `0x9fe00000` | `0x200000` |
++
++## Board parts
++
++| Part | Connection | 6.12 status |
++|---|---|---|
++| CPU regulator SY8827 | I2C `0x60`, 1.05-1.35 V, voltage select GPIO 111 | `fan53555` has SYR827/828 but not this ID |
++| Touch FT5446DQS | I2C `0x38`, IRQ GPIO 13, reset GPIO 12, 5 contacts | `edt-ft5x06` lacks it; try the FT5426 or FT5452 data |
++| Motion sensor MPU6500 | I2C `0x68`, IRQ GPIO 115 | `inv_mpu6050` supports it |
++| Light/proximity TMD27713 | I2C `0x39`, IRQ GPIO 113 | `tsl2772` has TMD2771/2772 only |
++| Panel bias, about 5.4 V | enable GPIOs 32 and 97 | needs a board regulator node |
++| Backlight | PWM, GPIO 108, maximum 4095 | `pwm-backlight` |
++| Charger and gauge | PM8916 linear charger and VM BMS, 2,740 mAh, 4.17 V, 100 mA termination | check limits before enabling charging |
++| GPU Adreno 405 | `0x04000500`, A420 firmware | in the MSM DRM catalogue; Mesa Freedreno |
++| Panel NT35596 | DSI0, 4 lanes | no driver; see below |
++
++The touch keys report as codes `0x9e` (Back), `0xac` (Home) and `0x8b` (Menu).
++
++**CPU voltage:** keep the bootloader's voltage and a fixed CPU clock until the
++SY8827 driver is confirmed on hardware.
++
++## Panel
++
++1080x1920 at 60 Hz, 24-bit, burst mode, 76 x 132 mm. The bootloader reports the
++panel vendor; the vendor in this tablet is unknown.
++
++| | AUO | LG |
++|---|---|---|
++| Horizontal front / sync / back | 118 / 8 / 118 | 48 / 32 / 80 |
++| Vertical front / sync / back | 4 / 2 / 4 | 3 / 2 / 7 |
++| Initialization commands | 516 packets, 4,642 bytes | 513 packets, 4,617 bytes |
++
++Reset: high 14 ms, low 14 ms, high 14 ms. Write one `drm_panel` driver with two
++compatible strings, and convert both command tables from the stock device tree
++with a script. Do not mix the two sets.
+diff --git a/vendor-port/.gitattributes b/vendor-port/.gitattributes
+new file mode 100644
+index 0000000000000000000000000000000000000000..6313b56c57848efce05faa7aa7e901ccfc2886ea
+--- /dev/null
++++ b/vendor-port/.gitattributes
+@@ -0,0 +1 @@
++* text=auto eol=lf
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..286dc3c392aca316aa7097d2218de4e5ddf73d86
+--- /dev/null
++++ b/vendor-port/README.md
+@@ -0,0 +1,78 @@
++# Optional hardware support for the Vizio XR6P10
++
++Generates `vendor/vizio/XR6P10` for the LineageOS 16 device tree. The Vizio
++files come from your own stock system image and are not stored here. Everything
++is off by default, so the software-rendered first boot does not depend on it.
++
++**Not run on a tablet or compiled in a full ROM build yet.** See
++[What was checked](#what-was-checked).
++
++## Generate
++
++    cargo run --release --manifest-path vendor-port/extractor/Cargo.toml -- \
++        XR6P10-system.img LINEAGE/vendor/vizio/XR6P10
++
++The tool reads the raw ext4 image directly. It checks all 65 files (27 MB)
++against the SHA-256 values in `proprietary-files.txt` before writing anything,
++and refuses an output directory that is not empty. Do not publish the output.
++
++## Enable
++
++In the product makefile (`device.mk`):
++
++    XR6P10_VENDOR_FEATURES ?=
++    $(call inherit-product-if-exists, vendor/vizio/XR6P10/XR6P10-vendor.mk)
++
++At the end of `BoardConfig.mk`:
++
++    -include vendor/vizio/XR6P10/BoardConfigVendor.mk
++
++Enable one feature at a time, for example `XR6P10_VENDOR_FEATURES := gpu`. Include
++order does not override the device tree's own lines, so make the ones in the
++last column conditional.
++
++| Feature | Adds | Remove from the device tree when enabled |
++|---|---|---|
++| `gpu` | Adreno 405 driver and firmware, CAF gralloc, composer and memtrack | `ro.hardware.egl=swiftshader`, `ro.opengles.version=131072` |
++| `audio` | CAF audio HAL, stock mixer paths and calibration | generic `primary_audio_policy_configuration.xml` copy line |
++| `thermal` | stock `thermal-engine` and its configuration | |
++| `battery` | stock `vm_bms` battery gauge service | |
++| `wlan` | Pronto firmware, `wcnss_service`, Wi-Fi HAL, supplicant, hostapd | |
++
++`gpu` and `audio` also need the patched kernel source from `kernel-port` at
++`kernel/vizio/XR6P10`, with no build output in it. The CAF HALs use its headers;
++the prebuilt kernel image is still the one that boots.
++
++Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
++own. It has to be in the root directory because `ueventd` starts before
++`/system` is mounted.
++
++## SELinux
++
++Each enabled feature adds its own small enforcing policy. The policy does not
++use `device/qcom/sepolicy-legacy`, which disables neverallow checks on debug
++builds. Expect some denials on the first hardware run; add rules from
++the logged denials rather than making a domain permissive.
++
++## Notes
++
++- Wi-Fi calibration (`WCNSS_qcom_wlan_nv.bin`, `WCNSS_wlan_dictionary.dat`) is
++  specific to each tablet. The build links to `/persist` and never copies it.
++- Stock has no `audio_platform_info.xml`, so the CAF default is used. Volume or
++  echo cancellation may need tuning.
++- If headphones are not detected, set `config_useDevInputEventForAudioJack` in
++  the framework overlay.
++- Not covered: sensors, Bluetooth, hardware video decoding, hardware-backed
++  keys and Vizio's display colour service. The kernel source has no driver for
++  the light sensor (TMD27713).
++
++## What was checked
++
++- The extractor ran against the stock image and every hash matched.
++- The generated makefiles were parsed with GNU make for no features, one
++  feature and all features. There were no duplicate destinations.
++- The policy compiled with `checkpolicy`, including neverallow rules, for each
++  feature and for all of them, in `user` and `userdebug`, together with the
++  LineageOS 16 platform policy and the device tree's own policy.
++- Missing symbols in the stock libraries were looked for, but nothing has been
++  loaded on Android 9.
+diff --git a/vendor-port/configs/primary_audio_policy_configuration.xml b/vendor-port/configs/primary_audio_policy_configuration.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..331326c62d5afdb036d008a23e3aff4a985c0d27
+--- /dev/null
++++ b/vendor-port/configs/primary_audio_policy_configuration.xml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<module name="primary" halVersion="2.0">
++    <attachedDevices>
++        <item>Speaker</item>
++        <item>Built-In Mic</item>
++    </attachedDevices>
++    <defaultOutputDevice>Speaker</defaultOutputDevice>
++    <mixPorts>
++        <mixPort name="primary output" role="source" flags="AUDIO_OUTPUT_FLAG_FAST|AUDIO_OUTPUT_FLAG_PRIMARY">
++            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
++                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
++        </mixPort>
++        <mixPort name="deep_buffer" role="source" flags="AUDIO_OUTPUT_FLAG_DEEP_BUFFER">
++            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
++                     samplingRates="48000" channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
++        </mixPort>
++        <mixPort name="primary input" role="sink">
++            <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
++                     samplingRates="8000,11025,12000,16000,22050,24000,32000,44100,48000"
++                     channelMasks="AUDIO_CHANNEL_IN_MONO,AUDIO_CHANNEL_IN_STEREO"/>
++        </mixPort>
++    </mixPorts>
++    <devicePorts>
++        <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink"/>
++        <devicePort tagName="Wired Headset" type="AUDIO_DEVICE_OUT_WIRED_HEADSET" role="sink"/>
++        <devicePort tagName="Wired Headphones" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink"/>
++        <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC" role="source"/>
++        <devicePort tagName="Wired Headset Mic" type="AUDIO_DEVICE_IN_WIRED_HEADSET" role="source"/>
++    </devicePorts>
++    <routes>
++        <route type="mix" sink="Speaker" sources="primary output,deep_buffer"/>
++        <route type="mix" sink="Wired Headset" sources="primary output,deep_buffer"/>
++        <route type="mix" sink="Wired Headphones" sources="primary output,deep_buffer"/>
++        <route type="mix" sink="primary input" sources="Built-In Mic,Wired Headset Mic"/>
++    </routes>
++</module>
+diff --git a/vendor-port/configs/wpa_supplicant_overlay.conf b/vendor-port/configs/wpa_supplicant_overlay.conf
+new file mode 100644
+index 0000000000000000000000000000000000000000..58c2639e7ea6b976ec13ad898442b2329eb8c61d
+--- /dev/null
++++ b/vendor-port/configs/wpa_supplicant_overlay.conf
+@@ -0,0 +1,2 @@
++disable_scan_offload=1
++p2p_disabled=1
+diff --git a/vendor-port/extractor/.gitignore b/vendor-port/extractor/.gitignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea8c4bf7f35f6f77f75d92ad8ce8349f6e81ddba
+--- /dev/null
++++ b/vendor-port/extractor/.gitignore
+@@ -0,0 +1 @@
++/target
+diff --git a/vendor-port/extractor/Cargo.lock b/vendor-port/extractor/Cargo.lock
+new file mode 100644
+index 0000000000000000000000000000000000000000..57aaa07c14a6d7987d6e1c0803ba1251d2af9fb6
+--- /dev/null
++++ b/vendor-port/extractor/Cargo.lock
+@@ -0,0 +1,125 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "bitflags"
++version = "2.13.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
++
++[[package]]
++name = "block-buffer"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
++dependencies = [
++ "generic-array",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "cpufeatures"
++version = "0.2.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "crc"
++version = "3.4.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
++dependencies = [
++ "crc-catalog",
++]
++
++[[package]]
++name = "crc-catalog"
++version = "2.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
++
++[[package]]
++name = "crypto-common"
++version = "0.1.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++dependencies = [
++ "generic-array",
++ "typenum",
++]
++
++[[package]]
++name = "digest"
++version = "0.10.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++dependencies = [
++ "block-buffer",
++ "crypto-common",
++]
++
++[[package]]
++name = "ext4-view"
++version = "1.0.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0ecf6379b7cfeace5e109ccc51955afc05f5f7f2466ae0cf2697bda46afd01e6"
++dependencies = [
++ "bitflags",
++ "crc",
++]
++
++[[package]]
++name = "generic-array"
++version = "0.14.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
++dependencies = [
++ "typenum",
++ "version_check",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.192"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
++
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest",
++]
++
++[[package]]
++name = "typenum"
++version = "1.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
++
++[[package]]
++name = "version_check"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
++
++[[package]]
++name = "xr6p10-vendor"
++version = "0.1.0"
++dependencies = [
++ "ext4-view",
++ "sha2",
++]
+diff --git a/vendor-port/extractor/Cargo.toml b/vendor-port/extractor/Cargo.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..63c603bee7a4eaf36650042abc96d5c8fd92634e
+--- /dev/null
++++ b/vendor-port/extractor/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "xr6p10-vendor"
++version = "0.1.0"
++edition = "2021"
++license = "Apache-2.0"
++
++[dependencies]
++ext4-view = { version = "1", features = ["std"] }
++sha2 = "0.10"
+\ No newline at end of file
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bc90bfcdb0ccfc49686ce74cf0800ecb44dc0fe9
+--- /dev/null
++++ b/vendor-port/extractor/src/main.rs
+@@ -0,0 +1,251 @@
++//! Creates `vendor/vizio/XR6P10` from the stock system image. Every file is
++//! checked against `proprietary-files.txt`, and nothing is written unless all
++//! of them match.
++
++use ext4_view::Ext4;
++use sha2::{Digest, Sha256};
++use std::{env, fs, path::Path, process::exit};
++
++type Res<T> = Result<T, String>;
++
++const FEATURES: &[&str] = &["gpu", "audio", "thermal", "battery", "wlan"];
++const LIST: &str = include_str!("../../proprietary-files.txt");
++
++macro_rules! embed {
++    ($($file:literal),* $(,)?) => {
++        &[$(($file, include_str!(concat!("../../", $file)))),*]
++    };
++}
++
++const ROOT_FILES: &[(&str, &str)] = &[
++    ("Android.mk", include_str!("../../makefiles/Android.mk")),
++    (
++        "BoardConfigVendor.mk",
++        include_str!("../../makefiles/BoardConfigVendor.mk"),
++    ),
++];
++const PRODUCT_MK: &str = include_str!("../../makefiles/XR6P10-vendor.mk");
++const TREE_FILES: &[(&str, &str)] = embed![
++    "configs/primary_audio_policy_configuration.xml",
++    "configs/wpa_supplicant_overlay.conf",
++    "init/battery.rc",
++    "init/thermal.rc",
++    "init/ueventd.qcom.rc",
++    "init/wlan.rc",
++    "manifests/gpu.xml",
++    "manifests/wlan.xml",
++    "sepolicy/audio/file_contexts",
++    "sepolicy/battery/device.te",
++    "sepolicy/battery/file_contexts",
++    "sepolicy/battery/vm_bms.te",
++    "sepolicy/gpu/file.te",
++    "sepolicy/gpu/file_contexts",
++    "sepolicy/gpu/service.te",
++    "sepolicy/gpu/service_contexts",
++    "sepolicy/gpu/surfaceflinger.te",
++    "sepolicy/thermal/device.te",
++    "sepolicy/thermal/file.te",
++    "sepolicy/thermal/file_contexts",
++    "sepolicy/thermal/thermal_engine.te",
++    "sepolicy/wlan/device.te",
++    "sepolicy/wlan/file.te",
++    "sepolicy/wlan/file_contexts",
++    "sepolicy/wlan/ueventd.te",
++    "sepolicy/wlan/wcnss_service.te",
++];
++
++#[derive(Debug, PartialEq)]
++struct Entry<'a> {
++    features: &'a str,
++    source: &'a str,
++    dest: &'a str,
++    sha256: &'a str,
++}
++
++fn parse(list: &str) -> Res<Vec<Entry<'_>>> {
++    let mut entries: Vec<Entry> = Vec::new();
++    let mut features = "";
++    for (i, line) in list.lines().map(str::trim).enumerate() {
++        let bad = |why: &str| format!("proprietary-files.txt:{}: {why}", i + 1);
++        if line.is_empty() || line.starts_with('#') {
++            continue;
++        }
++        if let Some(names) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
++            if names.is_empty() || names.split(' ').any(|n| !FEATURES.contains(&n)) {
++                return Err(bad("unknown feature"));
++            }
++            features = names;
++            continue;
++        }
++        if features.is_empty() {
++            return Err(bad("file listed before any [feature]"));
++        }
++        let (paths, sha256) = line.split_once('|').ok_or_else(|| bad("missing hash"))?;
++        let (source, dest) = paths
++            .split_once(':')
++            .ok_or_else(|| bad("missing destination"))?;
++        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
++            return Err(bad("invalid SHA-256"));
++        }
++        let unsafe_path = |p: &str| p.split('/').any(|part| matches!(part, "" | "." | ".."));
++        if unsafe_path(source) || unsafe_path(dest) {
++            return Err(bad("unsafe path"));
++        }
++        if !dest.starts_with("vendor/") && !dest.starts_with("system/") {
++            return Err(bad("destination must be under vendor/ or system/"));
++        }
++        // Make silently keeps only the first copy rule for a destination.
++        if entries.iter().any(|e| e.dest == dest) {
++            return Err(bad("duplicate destination"));
++        }
++        entries.push(Entry {
++            features,
++            source,
++            dest,
++            sha256,
++        });
++    }
++    Ok(entries)
++}
++
++fn copy_rules(entries: &[Entry]) -> String {
++    let mut out = String::new();
++    for group in entries.chunk_by(|a, b| a.features == b.features) {
++        out += &format!(
++            "\nifneq ($(filter {},$(XR6P10_VENDOR_FEATURES)),)\nPRODUCT_COPY_FILES +=",
++            group[0].features
++        );
++        for e in group {
++            let dest = match e.dest.strip_prefix("vendor/") {
++                Some(rest) => format!("$(TARGET_COPY_OUT_VENDOR)/{rest}"),
++                None => e.dest.to_string(),
++            };
++            out += &format!(" \\\n    $(XR6P10_VENDOR)/proprietary/{}:{dest}", e.dest);
++        }
++        out += "\nendif\n";
++    }
++    out
++}
++
++fn verify(entry: &Entry, data: &[u8]) -> Res<()> {
++    let actual = format!("{:x}", Sha256::digest(data));
++    if actual != entry.sha256 {
++        return Err(format!(
++            "{}: SHA-256 is {actual}, expected {}",
++            entry.source, entry.sha256
++        ));
++    }
++    Ok(())
++}
++
++fn write(path: &Path, data: &[u8]) -> Res<()> {
++    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
++    if let Some(dir) = path.parent() {
++        fs::create_dir_all(dir).map_err(fail)?;
++    }
++    fs::write(path, data).map_err(fail)
++}
++
++fn run(image: &Path, out: &Path) -> Res<()> {
++    if fs::read_dir(out).is_ok_and(|mut d| d.next().is_some()) {
++        return Err(format!("{} is not empty", out.display()));
++    }
++    let entries = parse(LIST)?;
++    let system = Ext4::load_from_path(image).map_err(|e| format!("{}: {e}", image.display()))?;
++
++    let mut blobs = Vec::new();
++    for entry in &entries {
++        let data = system
++            .read(format!("/{}", entry.source).as_str())
++            .map_err(|e| format!("{}: {e}", entry.source))?;
++        verify(entry, &data)?;
++        blobs.push((entry.dest, data));
++    }
++
++    for (dest, data) in &blobs {
++        write(&out.join("proprietary").join(dest), data)?;
++    }
++    for (name, text) in ROOT_FILES.iter().chain(TREE_FILES) {
++        write(&out.join(name), text.as_bytes())?;
++    }
++    let product = format!("{PRODUCT_MK}{}", copy_rules(&entries));
++    write(&out.join("XR6P10-vendor.mk"), product.as_bytes())?;
++
++    let bytes: usize = blobs.iter().map(|(_, d)| d.len()).sum();
++    println!(
++        "{} files, {bytes} bytes, all hashes match: {}",
++        blobs.len(),
++        out.display()
++    );
++    Ok(())
++}
++
++fn main() {
++    let args: Vec<_> = env::args_os().skip(1).collect();
++    let [image, out] = args.as_slice() else {
++        eprintln!("usage: xr6p10-vendor <system.img> <output directory>");
++        exit(2);
++    };
++    if let Err(e) = run(Path::new(image), Path::new(out)) {
++        eprintln!("error: {e}");
++        exit(1);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
++
++    #[test]
++    fn rejects_bad_lists() {
++        for list in [
++            format!("a:vendor/a|{HASH}"),
++            format!("[camera]\na:vendor/a|{HASH}"),
++            format!("[gpu]\n../a:vendor/a|{HASH}"),
++            format!("[gpu]\na:vendor/../a|{HASH}"),
++            format!("[gpu]\na:data/a|{HASH}"),
++            "[gpu]\na:vendor/a|1234".into(),
++            format!("[gpu]\na:vendor/a|{HASH}\n[audio]\nb:vendor/a|{HASH}"),
++        ] {
++            assert!(parse(&list).is_err(), "{list}");
++        }
++    }
++
++    #[test]
++    fn shared_files_follow_either_feature() {
++        let list = format!("[audio thermal]\nlib/a:vendor/lib/a|{HASH}\nb:system/etc/b|{HASH}");
++        assert_eq!(
++            copy_rules(&parse(&list).unwrap()),
++            "\nifneq ($(filter audio thermal,$(XR6P10_VENDOR_FEATURES)),)\n\
++             PRODUCT_COPY_FILES += \\\n    \
++             $(XR6P10_VENDOR)/proprietary/vendor/lib/a:$(TARGET_COPY_OUT_VENDOR)/lib/a \\\n    \
++             $(XR6P10_VENDOR)/proprietary/system/etc/b:system/etc/b\nendif\n"
++        );
++    }
++
++    #[test]
++    fn detects_changed_files() {
++        let list = format!("[gpu]\na:vendor/a|{HASH}");
++        let entry = &parse(&list).unwrap()[0];
++        assert!(verify(entry, b"abc").is_ok());
++        assert!(verify(entry, b"abd").is_err());
++    }
++
++    #[test]
++    fn embeds_every_policy_file() {
++        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sepolicy");
++        for feature in fs::read_dir(root).unwrap() {
++            let feature = feature.unwrap();
++            for file in fs::read_dir(feature.path()).unwrap() {
++                let name = format!(
++                    "sepolicy/{}/{}",
++                    feature.file_name().to_str().unwrap(),
++                    file.unwrap().file_name().to_str().unwrap()
++                );
++                assert!(TREE_FILES.iter().any(|(n, _)| *n == name), "{name}");
++            }
++        }
++    }
++}
+diff --git a/vendor-port/init/battery.rc b/vendor-port/init/battery.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..32de8f013beb963855032d14a7ff99276b6f3681
+--- /dev/null
++++ b/vendor-port/init/battery.rc
+@@ -0,0 +1,5 @@
++# The kernel's battery gauge driver relies on this service for charge updates.
++service vm_bms /vendor/bin/vm_bms
++    class late_start
++    user root
++    group root wakelock
+diff --git a/vendor-port/init/thermal.rc b/vendor-port/init/thermal.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..f5ad4eea1ed73762447f272dbaca6e9dc5e5e14a
+--- /dev/null
++++ b/vendor-port/init/thermal.rc
+@@ -0,0 +1,11 @@
++# SELinux denies dac_override here, so writes rely on the system group.
++on boot
++    chmod 0664 /sys/class/leds/lcd-backlight/brightness
++
++service thermal-engine /vendor/bin/thermal-engine
++    class main
++    user root
++    group root system
++    socket thermal-send-client stream 0666 system system
++    socket thermal-recv-client stream 0660 system system
++    socket thermal-recv-passive-client stream 0666 system system
+diff --git a/vendor-port/init/ueventd.qcom.rc b/vendor-port/init/ueventd.qcom.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..5475a1a5b7183745934c374a1d272c739ce909db
+--- /dev/null
++++ b/vendor-port/init/ueventd.qcom.rc
+@@ -0,0 +1,10 @@
++# Installed to the root directory: ueventd starts before /system is mounted, so
++# it would never see /vendor/ueventd.rc.
++/dev/ion                  0664   system     system
++/dev/kgsl-3d0             0666   system     system
++/dev/msm_audio_cal        0660   system     audio
++/dev/msm_rtac             0660   system     audio
++/dev/vm_bms               0660   system     system
++/dev/battery_data         0660   system     system
++/dev/wcnss_wlan           0660   system     system
++/dev/wcnss_ctrl           0660   system     system
+diff --git a/vendor-port/init/wlan.rc b/vendor-port/init/wlan.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..3429dd95163d9c2533685bed479ba70378fc8ef0
+--- /dev/null
++++ b/vendor-port/init/wlan.rc
+@@ -0,0 +1,21 @@
++on post-fs-data
++    mkdir /data/vendor/wifi 0770 wifi wifi
++    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
++    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
++    chown wifi wifi /sys/module/wlan/parameters/fwpath
++
++service wcnss-service /vendor/bin/wcnss_service
++    class main
++    user system
++    group system wifi radio
++    oneshot
++
++service wpa_supplicant /vendor/bin/hw/wpa_supplicant \
++    -O/data/vendor/wifi/wpa/sockets \
++    -g@android:wpa_wlan0
++    interface android.hardware.wifi.supplicant@1.0::ISupplicant default
++    interface android.hardware.wifi.supplicant@1.1::ISupplicant default
++    class main
++    socket wpa_wlan0 dgram 660 wifi wifi
++    disabled
++    oneshot
+diff --git a/vendor-port/makefiles/Android.mk b/vendor-port/makefiles/Android.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b059ad11706cd9aa1935e467404334593a51ccc
+--- /dev/null
++++ b/vendor-port/makefiles/Android.mk
+@@ -0,0 +1,14 @@
++ifeq ($(TARGET_DEVICE),XR6P10)
++ifneq ($(filter wlan,$(XR6P10_VENDOR_FEATURES)),)
++
++# Wi-Fi calibration is per device, so link to /persist instead of copying it.
++XR6P10_WLAN_LINKS := $(addprefix $(TARGET_OUT_VENDOR)/firmware/wlan/prima/,\
++    WCNSS_qcom_wlan_nv.bin WCNSS_wlan_dictionary.dat)
++$(XR6P10_WLAN_LINKS):
++	@mkdir -p $(dir $@)
++	$(hide) ln -sf /persist/$(notdir $@) $@
++
++ALL_DEFAULT_INSTALLED_MODULES += $(XR6P10_WLAN_LINKS)
++
++endif
++endif
+diff --git a/vendor-port/makefiles/BoardConfigVendor.mk b/vendor-port/makefiles/BoardConfigVendor.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..b1b54629d478beec593811ac1f0e6a1256b250d8
+--- /dev/null
++++ b/vendor-port/makefiles/BoardConfigVendor.mk
+@@ -0,0 +1,45 @@
++# Include after TARGET_PREBUILT_KERNEL, BOARD_SEPOLICY_DIRS and
++# DEVICE_MANIFEST_FILE are set.
++XR6P10_VENDOR := vendor/vizio/XR6P10
++
++BOARD_SEPOLICY_DIRS += $(foreach f,gpu audio thermal battery wlan,\
++    $(if $(filter $(f),$(XR6P10_VENDOR_FEATURES)),$(XR6P10_VENDOR)/sepolicy/$(f)))
++DEVICE_MANIFEST_FILE += $(foreach f,gpu wlan,\
++    $(if $(filter $(f),$(XR6P10_VENDOR_FEATURES)),$(XR6P10_VENDOR)/manifests/$(f).xml))
++
++ifneq ($(filter gpu audio,$(XR6P10_VENDOR_FEATURES)),)
++# The CAF HALs need headers from the matching kernel source. Lineage clears
++# TARGET_KERNEL_SOURCE when a prebuilt kernel is set, so force both values.
++# TARGET_KERNEL_CONFIG stays unset, which keeps the prebuilt image in use.
++override TARGET_KERNEL_SOURCE := kernel/vizio/XR6P10
++KERNEL_BIN := $(TARGET_PREBUILT_KERNEL)
++endif
++
++ifneq ($(filter gpu,$(XR6P10_VENDOR_FEATURES)),)
++MAX_EGL_CACHE_KEY_SIZE := 12*1024
++MAX_EGL_CACHE_SIZE := 2048*1024
++NUM_FRAMEBUFFER_SURFACE_BUFFERS := 3
++TARGET_ADDITIONAL_GRALLOC_10_USAGE_BITS := 0x02000000
++TARGET_CONTINUOUS_SPLASH_ENABLED := true
++TARGET_USES_ION := true
++TARGET_USES_NEW_ION_API := true
++USE_OPENGL_RENDERER := true
++endif
++
++ifneq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
++BOARD_USES_ALSA_AUDIO := true
++endif
++
++ifneq ($(filter wlan,$(XR6P10_VENDOR_FEATURES)),)
++BOARD_HAS_QCOM_WLAN := true
++BOARD_WLAN_DEVICE := qcwcn
++BOARD_HOSTAPD_DRIVER := NL80211
++BOARD_HOSTAPD_PRIVATE_LIB := lib_driver_cmd_$(BOARD_WLAN_DEVICE)
++BOARD_WPA_SUPPLICANT_DRIVER := NL80211
++BOARD_WPA_SUPPLICANT_PRIVATE_LIB := lib_driver_cmd_$(BOARD_WLAN_DEVICE)
++TARGET_DISABLE_WCNSS_CONFIG_COPY := true
++WIFI_DRIVER_FW_PATH_AP := "ap"
++WIFI_DRIVER_FW_PATH_PARAM := "/sys/module/wlan/parameters/fwpath"
++WIFI_DRIVER_FW_PATH_STA := "sta"
++WPA_SUPPLICANT_VERSION := VER_0_8_X
++endif
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..fdd554445c88076919f2b0d18203cfb0d519a860
+--- /dev/null
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -0,0 +1,49 @@
++# Set XR6P10_VENDOR_FEATURES in the product makefile before inheriting this file.
++# Nothing is installed when it is empty.
++XR6P10_VENDOR := vendor/vizio/XR6P10
++XR6P10_KNOWN_FEATURES := gpu audio thermal battery wlan
++ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
++$(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
++endif
++
++ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
++endif
++
++PRODUCT_COPY_FILES += $(foreach f,$(filter thermal battery wlan,$(XR6P10_VENDOR_FEATURES)),\
++    $(XR6P10_VENDOR)/init/$(f).rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-$(f).rc)
++
++ifneq ($(filter gpu,$(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_PACKAGES += \
++    android.hardware.memtrack@1.0-impl \
++    android.hardware.memtrack@1.0-service \
++    gralloc.msm8916 \
++    hwcomposer.msm8916 \
++    memtrack.msm8916
++PRODUCT_PROPERTY_OVERRIDES += \
++    ro.hardware.egl=adreno \
++    ro.opengles.version=196609
++endif
++
++ifneq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_PACKAGES += audio.primary.msm8916
++PRODUCT_COPY_FILES += \
++    $(XR6P10_VENDOR)/configs/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml \
++    hardware/qcom/audio-caf/msm8916/configs/msm8916_32/audio_platform_info.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_platform_info.xml
++endif
++
++ifneq ($(filter wlan,$(XR6P10_VENDOR_FEATURES)),)
++# wcnss_service only installs to /vendor when this is set.
++PRODUCT_VENDOR_MOVE_ENABLED := true
++PRODUCT_PACKAGES += \
++    android.hardware.wifi@1.0-service \
++    hostapd \
++    wcnss_service \
++    wpa_supplicant \
++    wpa_supplicant.conf
++PRODUCT_COPY_FILES += \
++    $(XR6P10_VENDOR)/configs/wpa_supplicant_overlay.conf:$(TARGET_COPY_OUT_VENDOR)/etc/wifi/wpa_supplicant_overlay.conf \
++    frameworks/native/data/etc/android.hardware.wifi.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.wifi.xml
++endif
++
++# Stock files, generated from proprietary-files.txt.
+diff --git a/vendor-port/manifests/gpu.xml b/vendor-port/manifests/gpu.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0b0a74178c95faffc6a1a516f424aa4e96bb239
+--- /dev/null
++++ b/vendor-port/manifests/gpu.xml
+@@ -0,0 +1,11 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.memtrack</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IMemtrack</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/vendor-port/manifests/wlan.xml b/vendor-port/manifests/wlan.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..02a6a19ab0a82067c0f3e7974c4567d56bac402a
+--- /dev/null
++++ b/vendor-port/manifests/wlan.xml
+@@ -0,0 +1,29 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.wifi</name>
++        <transport>hwbinder</transport>
++        <version>1.2</version>
++        <interface>
++            <name>IWifi</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.wifi.hostapd</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IHostapd</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.wifi.supplicant</name>
++        <transport>hwbinder</transport>
++        <version>1.1</version>
++        <interface>
++            <name>ISupplicant</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/vendor-port/proprietary-files.txt b/vendor-port/proprietary-files.txt
+new file mode 100644
+index 0000000000000000000000000000000000000000..291bbe03c1decab35744aa130c2cd0ad65cf757a
+--- /dev/null
++++ b/vendor-port/proprietary-files.txt
+@@ -0,0 +1,79 @@
++# Files read from the stock XR6P10 system image. Paths are relative to /system.
++# [features] applies to the lines below it: source:destination|sha256
++
++[gpu]
++vendor/lib/egl/eglSubDriverAndroid.so:vendor/lib/egl/eglSubDriverAndroid.so|c08bef581839acb23aea6a91a1994f97123026a196328769da508d17d13f2c83
++vendor/lib/egl/eglsubAndroid.so:vendor/lib/egl/eglsubAndroid.so|4a67398d2ccea6283a8a9243c786be1fe6471da809af8ca6bd04bfcf9568268e
++vendor/lib/egl/libEGL_adreno.so:vendor/lib/egl/libEGL_adreno.so|56ed7cdd2c9da4972e88e88a7847e197379aa6bf2eb1d069d7c332ee386b1709
++vendor/lib/egl/libESXEGL_adreno.so:vendor/lib/egl/libESXEGL_adreno.so|54a4202fd3dd5478301ab5b53b6ed152ee062fba846be2c5007c1e6d548594b0
++vendor/lib/egl/libESXGLESv1_CM_adreno.so:vendor/lib/egl/libESXGLESv1_CM_adreno.so|58b00f2017174834858776f4e83221dff4a04a8498f5c73e8c7ec1f632bf77f9
++vendor/lib/egl/libESXGLESv2_adreno.so:vendor/lib/egl/libESXGLESv2_adreno.so|1bd7b2be56909e83b7b4d4d4fb9a95188c44296f641044f311f1b681faf7cd42
++vendor/lib/egl/libGLESv1_CM_adreno.so:vendor/lib/egl/libGLESv1_CM_adreno.so|06ce7aaade4940bda495471957ced70feadc5d5ce5dfc53b63ee1004d990cdbb
++vendor/lib/egl/libGLESv2_adreno.so:vendor/lib/egl/libGLESv2_adreno.so|8256d802e39a5298eb30fc78d20ad0d7c47e53fe0303ec9df302f350948563c2
++vendor/lib/egl/libQTapGLES.so:vendor/lib/egl/libQTapGLES.so|502d0fca755c7eb2530df83372c746ac8bf52c859e615d33516ea3d78ea05841
++vendor/lib/egl/libRBEGL_adreno.so:vendor/lib/egl/libRBEGL_adreno.so|967ee27b0baba9ca1881fc8df12539fff02ee58f421ff848efc7616282bf1b59
++vendor/lib/egl/libRBGLESv1_CM_adreno.so:vendor/lib/egl/libRBGLESv1_CM_adreno.so|b226385eda949c47bd956fc6565230b9318c2a4d0d042adc9d66b8e8541cd049
++vendor/lib/egl/libRBGLESv2_adreno.so:vendor/lib/egl/libRBGLESv2_adreno.so|ea96eb909094f8a8c768a9d67cd2e69a034f14f584cd8d5a3a66dc9c77ab1f5f
++vendor/lib/egl/libq3dtools_adreno.so:vendor/lib/egl/libq3dtools_adreno.so|abc4c2eb4a5116c1207b14b077fc432fd188a909e75bcbf6339075fff540f003
++vendor/lib/libC2D2.so:vendor/lib/libC2D2.so|8a0d9c6248b45c4cc4d4ff653c4f6055df386beee434543e758440730d025370
++vendor/lib/libCB.so:vendor/lib/libCB.so|71bade715dfd74834e0e8fc997c2de0e76bd922258d844b7a41c1392901f55f6
++vendor/lib/libOpenCL.so:vendor/lib/libOpenCL.so|0455fd9fc5d43060e6d32df63e7a456459d251ced527d5d257e26db8f7b95609
++vendor/lib/libadreno_utils.so:vendor/lib/libadreno_utils.so|5fe8610b9c995350bfdde6195f2233d34aff6ffc09df69298ce4c677ec3d0945
++vendor/lib/libc2d30-a4xx.so:vendor/lib/libc2d30-a4xx.so|74e6b0ea8f658f17a2f700cd0cf00f02ac595520a3c09285df8f8e65e7b64ca1
++vendor/lib/libgsl.so:vendor/lib/libgsl.so|dde6d46880832742784bf04be254648e61c4cb8936ad5253452d250bb763e26d
++vendor/lib/libllvm-glnext.so:vendor/lib/libllvm-glnext.so|f7552d6c6bb95b12f08ed9cf2c153497da04e8471ba156f7d91cb166199b32e7
++vendor/lib/libsc-a3xx.so:vendor/lib/libsc-a3xx.so|663c863adb715b12314db9212d8736961c8d8945751a59c77ad5120e9c381dfd
++etc/firmware/a420_pfp.fw:vendor/firmware/a420_pfp.fw|cca23b697d4a08d8146893985f8196960106a936de74d9a60d6e70cca79d46eb
++etc/firmware/a420_pm4.fw:vendor/firmware/a420_pm4.fw|1ceae8d135274534f109d3cbc12d775cb6d8878e4cdb039a72f6aebf29528e98
++
++[audio thermal]
++vendor/lib/libdiag.so:vendor/lib/libdiag.so|53707361676a7b946df5fcc1b0c74a3f39ac37dc7989453ad68babbb9cda6ec3
++
++[audio]
++vendor/lib/libacdb-fts.so:vendor/lib/libacdb-fts.so|e9768c5d83924863629dd1435b42a6124b89c73b518b07b7184d58ded0387ba6
++vendor/lib/libacdbloader.so:vendor/lib/libacdbloader.so|b5ae29c4dbd2c9799b03c5d6f6ba0e61acf9d8c514bda12be7a7d46c13b8cee2
++vendor/lib/libacdbrtac.so:vendor/lib/libacdbrtac.so|16f55bbd30578a31db75f152b2628b445bf6e00f379d62023611a594837382c6
++vendor/lib/libadiertac.so:vendor/lib/libadiertac.so|3d0e38392160d6ae121f5a55b9b71d51755d3fe1df9483beb17948f461279600
++vendor/lib/libaudcal.so:vendor/lib/libaudcal.so|74bb2fd1e7e91af024b85aae503f20574ff9c2757093f21ac9c0f760703c3bcb
++etc/mixer_paths_skuk.xml:vendor/etc/mixer_paths_skuk.xml|3d577b458893d7c244cd347dea7e04b695027af5b5736bff42c28d240c4ebf56
++etc/acdbdata/MTP/MTP_Bluetooth_cal.acdb:system/etc/acdbdata/MTP/MTP_Bluetooth_cal.acdb|bd86a51e22ab8afabe61fd8eb3fc5f0e25eb750eff613efdee76b926b9496e06
++etc/acdbdata/MTP/MTP_General_cal.acdb:system/etc/acdbdata/MTP/MTP_General_cal.acdb|507972985607ab4ad2f76aedcbbb979f97b513962fda0c2604c51e69dd4cf789
++etc/acdbdata/MTP/MTP_Global_cal.acdb:system/etc/acdbdata/MTP/MTP_Global_cal.acdb|768390521ec5473699b13b0c541474c326db9838a5b0e7f7e2b947a64c216a55
++etc/acdbdata/MTP/MTP_Handset_cal.acdb:system/etc/acdbdata/MTP/MTP_Handset_cal.acdb|727b916a452747d5c7897405b852aabf6d5121d16076f586134653d70d3c4c49
++etc/acdbdata/MTP/MTP_Hdmi_cal.acdb:system/etc/acdbdata/MTP/MTP_Hdmi_cal.acdb|5ae6b96daa4a8ed1b3a5a62b5d1876921023edd5e325240c7b17ecd9237f3a96
++etc/acdbdata/MTP/MTP_Headset_cal.acdb:system/etc/acdbdata/MTP/MTP_Headset_cal.acdb|5a1f0a450cbc0095f8b925b92c09b349cae149db9bc0383f85fcaba0bcd9fff5
++etc/acdbdata/MTP/MTP_Speaker_cal.acdb:system/etc/acdbdata/MTP/MTP_Speaker_cal.acdb|7ebde1593fe4c8d6a085f5dab112e428a2b0dcc131fc387a9b2529dc2dbddf1f
++
++[thermal]
++vendor/bin/thermal-engine:vendor/bin/thermal-engine|999f92b718b653039332438d726ff1612ed587c0b9e70a1c340d00346aac1424
++vendor/lib/libdsutils.so:vendor/lib/libdsutils.so|fb677177879b62f4cc69dc7723e18c526cce32ffd5dd9b4d63c34e4c9c6ab7ee
++vendor/lib/libidl.so:vendor/lib/libidl.so|0daee1ccdbd01899c10ed30c6adbd2ae8bbda89475a3cf9fb49755d24d7c5464
++vendor/lib/libmdmdetect.so:vendor/lib/libmdmdetect.so|f4aff0a771c46d5ae2cc06174ea3e62e426ee30f0fa3d4ca08915b480cd9eb09
++vendor/lib/libqmi_cci.so:vendor/lib/libqmi_cci.so|90096c972774b0893c9bc96dc18d87f2cd37f63aebdea96bedda171d545d8f8c
++vendor/lib/libqmi_client_qmux.so:vendor/lib/libqmi_client_qmux.so|68d708ce1e4507398f5186d6b611afd2c471dd09abf04c2f50905e9aee8c558a
++vendor/lib/libqmi_common_so.so:vendor/lib/libqmi_common_so.so|d25aefa8f62b75e90eacd2efb4b69cd27fe0c373e70bf5cd2e4525dffaffcde2
++vendor/lib/libqmi_encdec.so:vendor/lib/libqmi_encdec.so|6f0d5dd5ca131e4cef8deb28493170ad12b870d7864895f934fe9c7a0375853f
++vendor/lib/libqmiservices.so:vendor/lib/libqmiservices.so|71221e69228f29d35f875100debd10f748ac1e9049246b05c02490e8007a0aff
++vendor/lib/libsmemlog.so:vendor/lib/libsmemlog.so|88345cfb164ded35b244a2dac0cb114d362848fae43dd36013545ba5853051a5
++vendor/lib/libthermalioctl.so:vendor/lib/libthermalioctl.so|1dc99c12cb315de1fda4eeeb3c7ed28d64abb836e687f993fd81bb5062d1a9d0
++etc/thermal-engine.conf:system/etc/thermal-engine.conf|fb4eb6b87404cbf79c682f56c5c4e56329153546fe200b5c2cdc70d30905c7eb
++
++[battery]
++bin/vm_bms:vendor/bin/vm_bms|eb4aa78f491bc7b12cbedb86303ab0d1e053f819b0221e715d78e86f67a69bea
++
++[wlan]
++etc/firmware/wcnss.b00:vendor/firmware/wcnss.b00|ef3ff5069b49287a07b1c227729eae6176dbcfe3d6eaf98e817eef3bb1f91f07
++etc/firmware/wcnss.b01:vendor/firmware/wcnss.b01|a525da02b732de429aed084d4fd807f4144d017d25253bc37085aa64a88eb01a
++etc/firmware/wcnss.b02:vendor/firmware/wcnss.b02|8fb4ba22a0b393de54977fff6853deb09faf6c9b4b505b6a4343bf0f93da9c74
++etc/firmware/wcnss.b03:vendor/firmware/wcnss.b03|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
++etc/firmware/wcnss.b04:vendor/firmware/wcnss.b04|063667c1dddc278830efad5aadb0827345977c9e114cc47744f2d1fd6fb7551d
++etc/firmware/wcnss.b05:vendor/firmware/wcnss.b05|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
++etc/firmware/wcnss.b06:vendor/firmware/wcnss.b06|c51a167e09e211f49e4c00f643f993059d378e290a57298518c8ca38ee9347ff
++etc/firmware/wcnss.b07:vendor/firmware/wcnss.b07|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
++etc/firmware/wcnss.b08:vendor/firmware/wcnss.b08|e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
++etc/firmware/wcnss.b09:vendor/firmware/wcnss.b09|7955cb2de90dd9efc6df9fdbf5f5d10c114f4135a9a6b52db1003be749e32f7a
++etc/firmware/wcnss.b10:vendor/firmware/wcnss.b10|ff6335069b6e140eb47149d847aea80bf7e2b06bd80ae9708aa382efb3ae21ee
++etc/firmware/wcnss.b11:vendor/firmware/wcnss.b11|742eb0b4bd3988ecd6b5e6ddffaee06b043e6d175abce2ec85c72adecff90931
++etc/firmware/wcnss.mdt:vendor/firmware/wcnss.mdt|74f271d65f054df7821ac5618344969f43f359a47852b072df101a94716b4e95
++etc/firmware/wlan/prima/WCNSS_cfg.dat:vendor/firmware/wlan/prima/WCNSS_cfg.dat|66d8aa043111f6bdce04cfb5c8d09d43f65f853506f996da357d89122e0ac1ae
++etc/wifi/WCNSS_qcom_cfg.ini:vendor/firmware/wlan/prima/WCNSS_qcom_cfg.ini|e10e58f9973fb1703dd299d1e5fc1d38555b9d1d221f8627bcc4e9eb1d70cb87
+diff --git a/vendor-port/sepolicy/audio/file_contexts b/vendor-port/sepolicy/audio/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c80339d65e76a909b903dda4cfbb4af521f1d8d6
+--- /dev/null
++++ b/vendor-port/sepolicy/audio/file_contexts
+@@ -0,0 +1 @@
++/dev/msm_(audio_cal|rtac)                                   u:object_r:audio_device:s0
+diff --git a/vendor-port/sepolicy/battery/device.te b/vendor-port/sepolicy/battery/device.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..7370b2d3404b9e76a3de9cae996f915b3d2a7117
+--- /dev/null
++++ b/vendor-port/sepolicy/battery/device.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_bms_device, dev_type;
+diff --git a/vendor-port/sepolicy/battery/file_contexts b/vendor-port/sepolicy/battery/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b85c51a578c328ea8b1c2d66b2df793d90a19092
+--- /dev/null
++++ b/vendor-port/sepolicy/battery/file_contexts
+@@ -0,0 +1,2 @@
++/dev/(vm_bms|battery_data)                                  u:object_r:vendor_xr6p10_bms_device:s0
++/(vendor|system/vendor)/bin/vm_bms                          u:object_r:vendor_xr6p10_bms_exec:s0
+diff --git a/vendor-port/sepolicy/battery/vm_bms.te b/vendor-port/sepolicy/battery/vm_bms.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1b925f1fef8a441ce63650aa3004410fc23cf05
+--- /dev/null
++++ b/vendor-port/sepolicy/battery/vm_bms.te
+@@ -0,0 +1,9 @@
++type vendor_xr6p10_bms, domain;
++type vendor_xr6p10_bms_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(vendor_xr6p10_bms)
++
++allow vendor_xr6p10_bms vendor_xr6p10_bms_device:chr_file rw_file_perms;
++r_dir_file(vendor_xr6p10_bms, sysfs_batteryinfo)
++allow vendor_xr6p10_bms sysfs_batteryinfo:file w_file_perms;
++allow vendor_xr6p10_bms self:capability { setpcap setgid setuid };
++wakelock_use(vendor_xr6p10_bms)
+diff --git a/vendor-port/sepolicy/gpu/file.te b/vendor-port/sepolicy/gpu/file.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..29c886071bc0793ad9725f1a738588cf3f56bf7c
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/file.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_sysfs_graphics, fs_type, sysfs_type;
+diff --git a/vendor-port/sepolicy/gpu/file_contexts b/vendor-port/sepolicy/gpu/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4096d5b71ece68e8a792331332451961386dcafc
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/file_contexts
+@@ -0,0 +1,7 @@
++/dev/kgsl-3d0                                               u:object_r:gpu_device:s0
++/sys/devices/virtual/graphics/fb[0-3](/.*)?                 u:object_r:vendor_xr6p10_sysfs_graphics:s0
++/sys/devices/soc\.0/[0-9a-f]+\.qcom,mdss_mdp/(caps|bw_mode_bitmap)   u:object_r:vendor_xr6p10_sysfs_graphics:s0
++
++/(vendor|system/vendor)/lib/hw/gralloc\.msm8916\.so         u:object_r:same_process_hal_file:s0
++/(vendor|system/vendor)/lib/lib(memalloc|qdMetaData|qdutils|qservice)\.so   u:object_r:same_process_hal_file:s0
++/(vendor|system/vendor)/lib/lib(adreno_utils|c2d30-a4xx|C2D2|CB|gsl|llvm-glnext|OpenCL|sc-a3xx)\.so   u:object_r:same_process_hal_file:s0
+diff --git a/vendor-port/sepolicy/gpu/service.te b/vendor-port/sepolicy/gpu/service.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..8929d27fc35d6ea1511fecfbaf66c7284124d713
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/service.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_qdisplay_service, service_manager_type;
+diff --git a/vendor-port/sepolicy/gpu/service_contexts b/vendor-port/sepolicy/gpu/service_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a708815a6d9b6d3b8b6820760fb93b51db371270
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/service_contexts
+@@ -0,0 +1 @@
++display.qservice                          u:object_r:vendor_xr6p10_qdisplay_service:s0
+diff --git a/vendor-port/sepolicy/gpu/surfaceflinger.te b/vendor-port/sepolicy/gpu/surfaceflinger.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bda2a55ab01d96d7373201749a0eecbe7d11630
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/surfaceflinger.te
+@@ -0,0 +1,5 @@
++# The composer HAL is passthrough, so it runs inside surfaceflinger.
++allow surfaceflinger vendor_xr6p10_qdisplay_service:service_manager { add find };
++allow surfaceflinger self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
++allow surfaceflinger vendor_xr6p10_sysfs_graphics:dir r_dir_perms;
++allow surfaceflinger vendor_xr6p10_sysfs_graphics:file rw_file_perms;
+diff --git a/vendor-port/sepolicy/thermal/device.te b/vendor-port/sepolicy/thermal/device.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..552b66a55a1f6ad060c66107839c04a2a78bc87c
+--- /dev/null
++++ b/vendor-port/sepolicy/thermal/device.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_thermal_device, dev_type;
+diff --git a/vendor-port/sepolicy/thermal/file.te b/vendor-port/sepolicy/thermal/file.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..7022f9e9c4243e8e6bed9dfe3555a1e8f0913e79
+--- /dev/null
++++ b/vendor-port/sepolicy/thermal/file.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_thermal_socket, file_type;
+diff --git a/vendor-port/sepolicy/thermal/file_contexts b/vendor-port/sepolicy/thermal/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d08cb371623ec0cfc12b604494784a6348285510
+--- /dev/null
++++ b/vendor-port/sepolicy/thermal/file_contexts
+@@ -0,0 +1,5 @@
++/dev/msm_thermal_query                                      u:object_r:vendor_xr6p10_thermal_device:s0
++/dev/socket/thermal-(send|recv|recv-passive)-client         u:object_r:vendor_xr6p10_thermal_socket:s0
++/(vendor|system/vendor)/bin/thermal-engine                  u:object_r:vendor_xr6p10_thermal_exec:s0
++/sys/devices/virtual/thermal(/.*)?                          u:object_r:sysfs_thermal:s0
++/sys/module/msm_thermal(/.*)?                               u:object_r:sysfs_thermal:s0
+diff --git a/vendor-port/sepolicy/thermal/thermal_engine.te b/vendor-port/sepolicy/thermal/thermal_engine.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..02c3b2f143ba6ae7e4eb8781b4fc7c18488c118d
+--- /dev/null
++++ b/vendor-port/sepolicy/thermal/thermal_engine.te
+@@ -0,0 +1,27 @@
++type vendor_xr6p10_thermal, domain;
++type vendor_xr6p10_thermal_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(vendor_xr6p10_thermal)
++
++allow vendor_xr6p10_thermal vendor_xr6p10_thermal_device:chr_file rw_file_perms;
++
++# AOSP forbids dac_override here, so system-owned nodes must be group writable.
++allow vendor_xr6p10_thermal self:capability sys_boot;
++allow vendor_xr6p10_thermal self:capability2 wake_alarm;
++allow vendor_xr6p10_thermal self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
++
++r_dir_file(vendor_xr6p10_thermal, sysfs)
++r_dir_file(vendor_xr6p10_thermal, sysfs_batteryinfo)
++r_dir_file(vendor_xr6p10_thermal, sysfs_leds)
++r_dir_file(vendor_xr6p10_thermal, sysfs_thermal)
++
++# Mitigation: CPU and GPU limits, backlight and the fb thermal level.
++allow vendor_xr6p10_thermal {
++    sysfs
++    sysfs_devices_system_cpu
++    sysfs_leds
++    sysfs_thermal
++}:file w_file_perms;
++
++# Remote mitigation over the kernel IPC router.
++allow vendor_xr6p10_thermal self:socket create_socket_perms;
++allowxperm vendor_xr6p10_thermal self:socket ioctl { 0xc300-0xc305 };
+diff --git a/vendor-port/sepolicy/wlan/device.te b/vendor-port/sepolicy/wlan/device.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec799d7b1af52892ce2af1d1d789e8c8cbf08fb2
+--- /dev/null
++++ b/vendor-port/sepolicy/wlan/device.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_wcnss_device, dev_type;
+diff --git a/vendor-port/sepolicy/wlan/file.te b/vendor-port/sepolicy/wlan/file.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..befda9d25c981c2fccf13f58060c1d8399ce3d20
+--- /dev/null
++++ b/vendor-port/sepolicy/wlan/file.te
+@@ -0,0 +1,3 @@
++# Label stored on the factory persist partition. AOSP does not define it.
++type persist_file, file_type;
++type vendor_xr6p10_wlan_cal_file, file_type, data_file_type;
+diff --git a/vendor-port/sepolicy/wlan/file_contexts b/vendor-port/sepolicy/wlan/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..a0e5893a067a7d15dcf5d88b313870ee23514f50
+--- /dev/null
++++ b/vendor-port/sepolicy/wlan/file_contexts
+@@ -0,0 +1,3 @@
++/dev/wcnss_(ctrl|wlan)                                      u:object_r:vendor_xr6p10_wcnss_device:s0
++/(vendor|system/vendor)/bin/wcnss_service                   u:object_r:vendor_xr6p10_wcnss_exec:s0
++/data/vendor/wifi/WCNSS_qcom_wlan_cal\.bin                  u:object_r:vendor_xr6p10_wlan_cal_file:s0
+diff --git a/vendor-port/sepolicy/wlan/ueventd.te b/vendor-port/sepolicy/wlan/ueventd.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..bf2cf715ef7ce197cb03697e1e5a2e1f20e5ca9e
+--- /dev/null
++++ b/vendor-port/sepolicy/wlan/ueventd.te
+@@ -0,0 +1,2 @@
++# The Wi-Fi calibration files in /vendor/firmware link to /persist.
++r_dir_file(ueventd, persist_file)
+diff --git a/vendor-port/sepolicy/wlan/wcnss_service.te b/vendor-port/sepolicy/wlan/wcnss_service.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..f5938b16adccbfb6415929fe2c1d206678223619
+--- /dev/null
++++ b/vendor-port/sepolicy/wlan/wcnss_service.te
+@@ -0,0 +1,12 @@
++type vendor_xr6p10_wcnss, domain;
++type vendor_xr6p10_wcnss_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(vendor_xr6p10_wcnss)
++
++allow vendor_xr6p10_wcnss vendor_xr6p10_wcnss_device:chr_file rw_file_perms;
++r_dir_file(vendor_xr6p10_wcnss, sysfs)
++set_prop(vendor_xr6p10_wcnss, vendor_default_prop)
++
++# Calibration results are cached in /data/vendor/wifi.
++type_transition vendor_xr6p10_wcnss vendor_data_file:file vendor_xr6p10_wlan_cal_file;
++allow vendor_xr6p10_wcnss vendor_data_file:dir rw_dir_perms;
++allow vendor_xr6p10_wcnss vendor_xr6p10_wlan_cal_file:file create_file_perms;
+-- 
+2.56.1.windows.1
+

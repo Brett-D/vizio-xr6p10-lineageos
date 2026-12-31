@@ -1,0 +1,285 @@
+From 010c4618a6b682edcc75f40d8eae436fcbd30fe4 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:01:41 -0800
+Subject: [PATCH 14/37] kernel-port: limit charging to 4.00 V for battery life
+
+Patch 9 adds a voltage limit to the charger driver, on by default here
+from the moment the driver starts. voltage_max lifts it until the next
+reboot. It can only lower the stock limits.
+
+For a later update, after the battery gauge is confirmed on the tablet.
+Built, but not run on it yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  33 ++-
+ ...r-charger-add-a-charge-voltage-limit.patch | 194 ++++++++++++++++++
+ kernel-port/xr6p10_pie.config                 |   3 +
+ 3 files changed, 229 insertions(+), 1 deletion(-)
+ create mode 100644 kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 7519b364aba4a4c2b33e34c8d2880852c3d674ff..dde0e328720413b3296e41aad8a3dfb09c0e8dd6 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,7 +5,7 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-Android 9 boots on the tablet with patches 1-3. Patches 4-8 have been built but
++Android 9 boots on the tablet with patches 1-3. Patches 4-9 have been built but
+ not yet run on it.
+ 
+ | | |
+@@ -57,6 +57,37 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+    driver was copied from. The sensors are `tmd27713-light` and
+    `tmd27713-proximity` in `/sys/class/sensors`. Also fix missing first light
+    readings and a proximity interrupt that could stay off.
++9. Battery life: limit the charge voltage to 4.00 V, about 83%, instead of 4.17 V.
++   See [Charge limit](#charge-limit).
++
++## Charge limit
++
++`CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000` applies from the moment this kernel
++starts the charger, so it covers Android and charging while the tablet is off. It
++does not cover the bootloader or a recovery that uses another kernel, such as one
++with the stock kernel. 4.00 V is the lowest this charger supports.
++
++The charger holds that voltage itself, so nothing polls the battery level.
++Android should show "charging" at about 83% and never "full". The percentage comes
++from the stock battery table and may differ on an old battery.
++
++For a full charge until the next reboot, as root:
++
++    cd /sys/class/power_supply/battery
++    cat voltage_max_design > voltage_max   # full charge
++    echo 4000000 > voltage_max             # back to the limit
++
++Values above the stock maximum are reduced to it, and the lower limits for a cool
++or warm battery still apply. Set the option to 0 to build without a limit.
++
++Before using it, check with the limit off that the battery level moves away from
++50% and reaches 100%. Then check that:
++
++1. `dmesg` has `charge voltage limited to 4000 mV`.
++2. `voltage_now` levels off near 4000000 on the charger, awake and asleep.
++3. It still holds after more than six hours, when the charger's safety timer runs
++   out, and `current_now` shows the battery is not draining.
++4. It also holds when charged while switched off.
+ 
+ ## Notes for the first boot
+ 
+diff --git a/kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..248cce7d47c84b9b35be02686eb4f8334a717837
+--- /dev/null
++++ b/kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+@@ -0,0 +1,194 @@
++From af312f14830816203201cd990f096d86f63156e0 Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 12:59:51 -0800
++Subject: [PATCH] power: qpnp-linear-charger: add a charge voltage limit
++
++Add CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV, a voltage to stop charging at
++from the moment the driver starts. That covers charging while the device
++is off as well. A lower voltage makes the battery last longer.
++
++The charger holds the voltage itself, so nothing polls the battery level
++and the device keeps running from USB. Turning the charger off at a level
++would run the device from the battery instead and keep cycling it.
++
++Userspace can change the limit until the next reboot through the battery
++supply's voltage_max. It is clamped to the device tree's maximum, and the
++limits for a cool or warm battery still apply. The voltage trim now aims
++at the voltage in use, so it cannot work against the limit.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/power/Kconfig               | 13 ++++++
++ drivers/power/qpnp-linear-charger.c | 65 +++++++++++++++++++++++++----
++ 2 files changed, 70 insertions(+), 8 deletions(-)
++
++diff --git a/drivers/power/Kconfig b/drivers/power/Kconfig
++index feb03910..93154825 100644
++--- a/drivers/power/Kconfig
+++++ b/drivers/power/Kconfig
++@@ -546,6 +546,19 @@ config QPNP_LINEAR_CHARGER
++ 	  detection and charging. The driver also offers relevant information
++ 	  to userspace via the power supply framework.
++ 
+++config QPNP_LINEAR_CHARGER_LIMIT_MV
+++	int "Default charge voltage limit in mV"
+++	depends on QPNP_LINEAR_CHARGER
+++	default 0
+++	help
+++	  Stop charging at this voltage from the first moment the driver runs,
+++	  which includes charging while the device is off. A lower voltage makes
+++	  the battery last longer but holds less charge. The lowest the charger
+++	  supports is 4000. It never raises the device tree's own limits.
+++
+++	  Userspace can change it until the next reboot through the battery
+++	  supply's voltage_max. Say 0 for no limit.
+++
++ config QPNP_LINEAR_CHARGER_HQ
++ 	tristate "QPNP Linear Charger (Huaqin variant) driver"
++ 	depends on SPMI
++diff --git a/drivers/power/qpnp-linear-charger.c b/drivers/power/qpnp-linear-charger.c
++index 71fe8c63..1818cd5e 100644
++--- a/drivers/power/qpnp-linear-charger.c
+++++ b/drivers/power/qpnp-linear-charger.c
++@@ -204,6 +204,7 @@ static enum power_supply_property msm_batt_power_props[] = {
++ 	POWER_SUPPLY_PROP_CHARGE_TYPE,
++ 	POWER_SUPPLY_PROP_HEALTH,
++ 	POWER_SUPPLY_PROP_PRESENT,
+++	POWER_SUPPLY_PROP_VOLTAGE_MAX,
++ 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
++ 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
++ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++@@ -271,6 +272,7 @@ struct vddtrim_map vddtrim_map[] = {
++  * @cfg_btc_disabled:		flag to disable btc (disables hot and cold
++  *				irqs)
++  * @cfg_max_voltage_mv:		the max volts the batt should be charged up to
+++ * @voltage_limit_mv:		lower limit on top of all others, 0 if none
++  * @cfg_min_voltage_mv:		VIN_MIN configuration
++  * @cfg_batt_weak_voltage_uv:	weak battery voltage threshold
++  * @cfg_warm_bat_chg_ma:	warm battery maximum charge current in mA
++@@ -343,6 +345,7 @@ struct qpnp_lbc_chip {
++ 	unsigned int			cfg_cool_bat_chg_ma;
++ 	unsigned int			cfg_safe_voltage_mv;
++ 	unsigned int			cfg_max_voltage_mv;
+++	unsigned int			voltage_limit_mv;
++ 	unsigned int			usbin_ovp_irq;
++ 	unsigned int			cfg_min_voltage_mv;
++ 	unsigned int			cfg_charger_detect_eoc;
++@@ -933,16 +936,28 @@ out:
++ 	return rc;
++ }
++ 
+++/* The limit can only lower a voltage, never raise it. */
+++static int qpnp_lbc_limit_mv(struct qpnp_lbc_chip *chip, unsigned int mv)
+++{
+++	unsigned int limit = ACCESS_ONCE(chip->voltage_limit_mv);
+++
+++	return limit ? min(mv, limit) : mv;
+++}
+++
+++static int qpnp_lbc_target_mv(struct qpnp_lbc_chip *chip)
+++{
+++	if (chip->bat_is_cool)
+++		return qpnp_lbc_limit_mv(chip, chip->cfg_cool_bat_mv);
+++	if (chip->bat_is_warm)
+++		return qpnp_lbc_limit_mv(chip, chip->cfg_warm_bat_mv);
+++	return qpnp_lbc_limit_mv(chip, chip->cfg_max_voltage_mv);
+++}
+++
++ static int qpnp_lbc_set_appropriate_vddmax(struct qpnp_lbc_chip *chip)
++ {
++ 	int rc;
++ 
++-	if (chip->bat_is_cool)
++-		rc = qpnp_lbc_vddmax_set(chip, chip->cfg_cool_bat_mv);
++-	else if (chip->bat_is_warm)
++-		rc = qpnp_lbc_vddmax_set(chip, chip->cfg_warm_bat_mv);
++-	else
++-		rc = qpnp_lbc_vddmax_set(chip, chip->cfg_max_voltage_mv);
+++	rc = qpnp_lbc_vddmax_set(chip, qpnp_lbc_target_mv(chip));
++ 	if (rc)
++ 		pr_err("Failed to set appropriate vddmax rc=%d\n", rc);
++ 
++@@ -955,7 +970,7 @@ static void qpnp_lbc_adjust_vddmax(struct qpnp_lbc_chip *chip, int vbat_uv)
++ 	int delta_uv, prev_delta_uv, rc;
++ 
++ 	prev_delta_uv =  chip->delta_vddmax_uv;
++-	delta_uv = (int)(chip->cfg_max_voltage_mv * 1000) - vbat_uv;
+++	delta_uv = qpnp_lbc_target_mv(chip) * 1000 - vbat_uv;
++ 
++ 	/*
++ 	 * If delta_uv is positive, apply trim if delta_uv > 13mv
++@@ -977,6 +992,24 @@ static void qpnp_lbc_adjust_vddmax(struct qpnp_lbc_chip *chip, int vbat_uv)
++ 	}
++ }
++ 
+++static int qpnp_lbc_voltage_limit_set(struct qpnp_lbc_chip *chip, int mv)
+++{
+++	unsigned long flags;
+++	int rc;
+++
+++	if (mv < QPNP_LBC_VBAT_MIN_MV)
+++		return -EINVAL;
+++
+++	/* Same lock as the temperature change that also sets the voltage. */
+++	spin_lock_irqsave(&chip->ibat_change_lock, flags);
+++	chip->voltage_limit_mv = min_t(unsigned int, mv,
+++					chip->cfg_max_voltage_mv);
+++	rc = qpnp_lbc_set_appropriate_vddmax(chip);
+++	spin_unlock_irqrestore(&chip->ibat_change_lock, flags);
+++
+++	return rc;
+++}
+++
++ #define QPNP_LBC_VINMIN_MIN_MV		4200
++ #define QPNP_LBC_VINMIN_MAX_MV		5037
++ #define QPNP_LBC_VINMIN_STEP_MV		27
++@@ -1563,6 +1596,7 @@ static int qpnp_batt_property_is_writeable(struct power_supply *psy,
++ 	case POWER_SUPPLY_PROP_CAPACITY:
++ 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
++ 	case POWER_SUPPLY_PROP_COOL_TEMP:
+++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
++ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
++ 	case POWER_SUPPLY_PROP_WARM_TEMP:
++ 	case POWER_SUPPLY_PROP_SYSTEM_TEMP_LEVEL:
++@@ -1672,6 +1706,11 @@ static int qpnp_batt_power_set_property(struct power_supply *psy,
++ 		if (rc)
++ 			pr_err("Failed to disable charging rc=%d\n", rc);
++ 		break;
+++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+++		rc = qpnp_lbc_voltage_limit_set(chip, val->intval / 1000);
+++		if (rc)
+++			return rc;
+++		break;
++ 	case POWER_SUPPLY_PROP_VOLTAGE_MIN:
++ 		qpnp_lbc_vinmin_set(chip, val->intval / 1000);
++ 		break;
++@@ -1706,6 +1745,10 @@ static int qpnp_batt_power_get_property(struct power_supply *psy,
++ 	case POWER_SUPPLY_PROP_PRESENT:
++ 		val->intval = get_prop_batt_present(chip);
++ 		break;
+++	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
+++		val->intval = qpnp_lbc_limit_mv(chip,
+++					chip->cfg_max_voltage_mv) * 1000;
+++		break;
++ 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
++ 		val->intval = chip->cfg_max_voltage_mv * 1000;
++ 		break;
++@@ -1983,7 +2026,13 @@ static int qpnp_lbc_chg_init(struct qpnp_lbc_chip *chip)
++ 		pr_err("Failed to set vdd_safe rc=%d\n", rc);
++ 		return rc;
++ 	}
++-	rc = qpnp_lbc_vddmax_set(chip, chip->cfg_max_voltage_mv);
+++	if (CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV) {
+++		chip->voltage_limit_mv = max(QPNP_LBC_VBAT_MIN_MV,
+++					CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV);
+++		pr_info("charge voltage limited to %d mV\n",
+++			qpnp_lbc_limit_mv(chip, chip->cfg_max_voltage_mv));
+++	}
+++	rc = qpnp_lbc_set_appropriate_vddmax(chip);
++ 	if (rc) {
++ 		pr_err("Failed to set vdd_safe rc=%d\n", rc);
++ 		return rc;
++-- 
++2.43.0
++
+diff --git a/kernel-port/xr6p10_pie.config b/kernel-port/xr6p10_pie.config
+index 9a181912060c38e8bf4fa70c6b726211bd63fb3f..e759a478e2ed3d6fb520b78d7c71201530bcf7f5 100644
+--- a/kernel-port/xr6p10_pie.config
++++ b/kernel-port/xr6p10_pie.config
+@@ -51,3 +51,6 @@ CONFIG_MSM_PRESERVE_MEM=y
+ 
+ # Double-tap to wake; off until userspace enables it.
+ CONFIG_TOUCHSCREEN_FT5X06_GESTURE=y
++
++# Battery life: charge to 4.00 V (about 83%) instead of stock's 4.17 V.
++CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000
+-- 
+2.56.1.windows.1
+

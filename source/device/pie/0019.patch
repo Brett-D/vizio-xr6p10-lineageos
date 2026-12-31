@@ -1,0 +1,324 @@
+From 1c36412728610810481630303d4793cf7d57103b Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:57:14 -0800
+Subject: [PATCH 19/21] XR6P10: enable Pronto Bluetooth over SMD with
+ per-device identity and A2DP
+
+Supply the factory address to Pie from volatile storage without modifying persist. Start the stock HCI initializer as bluetooth and only report readiness on success. Keep the Bluetooth service, routing and policy opt-in with WLAN.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .gitattributes                           |  1 +
+ BoardConfig.mk                           |  7 +++
+ bluetooth/Android.bp                     | 14 +++++
+ bluetooth/audio_policy_configuration.xml | 11 ++++
+ bluetooth/bt_init.c                      | 78 ++++++++++++++++++++++++
+ bluetooth/manifest.xml                   | 11 ++++
+ bluetooth/sepolicy/bt_init.te            | 23 +++++++
+ bluetooth/sepolicy/file_contexts         |  4 ++
+ bluetooth/sepolicy/property_contexts     |  7 +++
+ bluetooth/xr6p10-bt-init.rc              | 22 +++++++
+ device.mk                                | 27 +++++++-
+ 11 files changed, 204 insertions(+), 1 deletion(-)
+ create mode 100644 bluetooth/Android.bp
+ create mode 100644 bluetooth/audio_policy_configuration.xml
+ create mode 100644 bluetooth/bt_init.c
+ create mode 100644 bluetooth/manifest.xml
+ create mode 100644 bluetooth/sepolicy/bt_init.te
+ create mode 100644 bluetooth/sepolicy/file_contexts
+ create mode 100644 bluetooth/sepolicy/property_contexts
+ create mode 100644 bluetooth/xr6p10-bt-init.rc
+
+diff --git a/.gitattributes b/.gitattributes
+index 257251525d7044ba4ea45ac2ba60884b44014ac2..0094074e2d1c37ec733b0a779fd813c29a33b551 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -7,6 +7,7 @@
+ /sepolicy/* text eol=lf
+ /sensors/** text eol=lf
+ /power/** text eol=lf
++/bluetooth/** text eol=lf
+ *.kl text eol=lf
+ *.xml text eol=lf
+ /kernel binary
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 92fa8b4c505ea9bf6e5530a668b67b04f900e784..1c4a97704745ccc72e2a66cc00d6f666a563f4fb 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -76,6 +76,13 @@ ifneq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
+ AUDIO_USE_LL_AS_PRIMARY_OUTPUT := true
+ endif
+ 
++ifneq ($(filter bluetooth,$(XR6P10_VENDOR_FEATURES)),)
++BOARD_HAVE_BLUETOOTH := true
++BOARD_HAVE_BLUETOOTH_QCOM := true
++DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/bluetooth/manifest.xml
++BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/bluetooth/sepolicy
++endif
++
+ ifneq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
+ DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/sensors/manifest.xml
+ BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sensors/sepolicy
+diff --git a/bluetooth/Android.bp b/bluetooth/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d74786443fefc4c8e74e88f08bf427c12fb69d8
+--- /dev/null
++++ b/bluetooth/Android.bp
+@@ -0,0 +1,14 @@
++cc_binary {
++    name: "xr6p10-bt-init",
++    vendor: true,
++    srcs: ["bt_init.c"],
++    shared_libs: [
++        "libcutils",
++        "liblog",
++    ],
++    init_rc: ["xr6p10-bt-init.rc"],
++    cflags: [
++        "-Wall",
++        "-Werror",
++    ],
++}
+diff --git a/bluetooth/audio_policy_configuration.xml b/bluetooth/audio_policy_configuration.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5641723eb1f48228e00a15dffe1ac659fc55395
+--- /dev/null
++++ b/bluetooth/audio_policy_configuration.xml
+@@ -0,0 +1,11 @@
++<?xml version="1.0" encoding="utf-8"?>
++<audioPolicyConfiguration version="1.0" xmlns:xi="http://www.w3.org/2001/XInclude">
++    <globalConfiguration speaker_drc_enabled="false" />
++    <modules>
++        <xi:include href="primary_audio_policy_configuration.xml" />
++        <xi:include href="a2dp_audio_policy_configuration.xml" />
++        <xi:include href="r_submix_audio_policy_configuration.xml" />
++    </modules>
++    <xi:include href="audio_policy_volumes.xml" />
++    <xi:include href="default_volume_tables.xml" />
++</audioPolicyConfiguration>
+diff --git a/bluetooth/bt_init.c b/bluetooth/bt_init.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..494e421f3005ba4937e08a9c172a2f9636c1d8df
+--- /dev/null
++++ b/bluetooth/bt_init.c
+@@ -0,0 +1,78 @@
++#define LOG_TAG "XR6P10Bluetooth"
++
++#include <cutils/properties.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <log/log.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++static int prepare_address(void) {
++    int fd = open("/persist/.bt_nv.bin", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) {
++        ALOGE("Cannot open factory Bluetooth record: %s", strerror(errno));
++        return 1;
++    }
++
++    // Stock stores a single six-byte BD_ADDR item in little-endian order.
++    uint8_t record[10];
++    ssize_t size = TEMP_FAILURE_RETRY(read(fd, record, sizeof(record)));
++    close(fd);
++    if (size != 9 || memcmp(record, "\x01\x00\x06", 3) != 0 ||
++        memcmp(record + 3, "\0\0\0\0\0\0", 6) == 0 ||
++        memcmp(record + 3, "\xff\xff\xff\xff\xff\xff", 6) == 0) {
++        ALOGE("Invalid factory Bluetooth record");
++        return 1;
++    }
++
++    const char *path = "/dev/xr6p10-bt/address";
++    fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
++    if (fd < 0) {
++        ALOGE("Cannot create volatile Bluetooth address: %s", strerror(errno));
++        return 1;
++    }
++    int written = dprintf(fd, "%02X:%02X:%02X:%02X:%02X:%02X",
++                          record[8], record[7], record[6], record[5], record[4], record[3]);
++    if (close(fd) != 0 || written != 17) {
++        ALOGE("Cannot write volatile Bluetooth address");
++        unlink(path);
++        return 1;
++    }
++    return 0;
++}
++
++static int attach_controller(void) {
++    pid_t child = fork();
++    if (child < 0) {
++        ALOGE("Cannot start HCI initializer: %s", strerror(errno));
++        return 1;
++    }
++    if (child == 0) {
++        execl("/vendor/bin/hci_qcomm_init", "hci_qcomm_init", "-e", "-P", "1", NULL);
++        ALOGE("Cannot execute HCI initializer: %s", strerror(errno));
++        _exit(127);
++    }
++
++    // CAF waits for this property before opening the two Pronto SMD channels.
++    int status;
++    if (TEMP_FAILURE_RETRY(waitpid(child, &status, 0)) != child ||
++        !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
++        ALOGE("HCI initialization failed");
++        return 1;
++    }
++    if (property_set("vendor.bluetooth.status", "on") != 0) {
++        ALOGE("Cannot signal HCI readiness");
++        return 1;
++    }
++    return 0;
++}
++
++int main(int argc, char **argv) {
++    if (argc == 2 && !strcmp(argv[1], "address")) return prepare_address();
++    if (argc == 2 && !strcmp(argv[1], "attach")) return attach_controller();
++    ALOGE("Expected address or attach");
++    return 1;
++}
+diff --git a/bluetooth/manifest.xml b/bluetooth/manifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d7e2b470b2b4695b347d35e8583f85c058c3d0e
+--- /dev/null
++++ b/bluetooth/manifest.xml
+@@ -0,0 +1,11 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.bluetooth</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IBluetoothHci</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/bluetooth/sepolicy/bt_init.te b/bluetooth/sepolicy/bt_init.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..2b29acd4faf99255164cc29d37fd2b9de44743ff
+--- /dev/null
++++ b/bluetooth/sepolicy/bt_init.te
+@@ -0,0 +1,23 @@
++type vendor_xr6p10_bt_init, domain;
++type vendor_xr6p10_bt_init_exec, exec_type, vendor_file_type, file_type;
++type vendor_xr6p10_hci_exec, exec_type, vendor_file_type, file_type;
++type vendor_xr6p10_bt_address, dev_type;
++type vendor_xr6p10_bt_config_prop, property_type;
++type vendor_xr6p10_bt_control_prop, property_type;
++type vendor_xr6p10_bt_status_prop, property_type;
++
++init_daemon_domain(vendor_xr6p10_bt_init)
++allow vendor_xr6p10_bt_init vendor_xr6p10_hci_exec:file rx_file_perms;
++allow vendor_xr6p10_bt_init persist_file:dir search;
++allow vendor_xr6p10_bt_init persist_file:file { getattr open read };
++allow vendor_xr6p10_bt_init vendor_xr6p10_bt_address:dir rw_dir_perms;
++allow vendor_xr6p10_bt_init vendor_xr6p10_bt_address:file create_file_perms;
++allow vendor_xr6p10_bt_init hci_attach_dev:chr_file rw_file_perms;
++get_prop(vendor_xr6p10_bt_init, vendor_xr6p10_bt_config_prop)
++set_prop(vendor_xr6p10_bt_init, vendor_xr6p10_bt_status_prop)
++
++allow hal_bluetooth_default vendor_xr6p10_bt_address:dir search;
++allow hal_bluetooth_default vendor_xr6p10_bt_address:file { getattr open read };
++get_prop(hal_bluetooth_default, vendor_xr6p10_bt_config_prop)
++get_prop(hal_bluetooth_default, vendor_xr6p10_bt_status_prop)
++set_prop(hal_bluetooth_default, vendor_xr6p10_bt_control_prop)
+diff --git a/bluetooth/sepolicy/file_contexts b/bluetooth/sepolicy/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..13d2dffe578938997e0fb39991de01dcb0d4c137
+--- /dev/null
++++ b/bluetooth/sepolicy/file_contexts
+@@ -0,0 +1,4 @@
++/dev/smd[23]                                     u:object_r:hci_attach_dev:s0
++/dev/xr6p10-bt(/.*)?                             u:object_r:vendor_xr6p10_bt_address:s0
++/(vendor|system/vendor)/bin/xr6p10-bt-init       u:object_r:vendor_xr6p10_bt_init_exec:s0
++/(vendor|system/vendor)/bin/hci_qcomm_init       u:object_r:vendor_xr6p10_hci_exec:s0
+diff --git a/bluetooth/sepolicy/property_contexts b/bluetooth/sepolicy/property_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..39d52c46868f4de8057e5c8a7c9808c2f589b03f
+--- /dev/null
++++ b/bluetooth/sepolicy/property_contexts
+@@ -0,0 +1,7 @@
++vendor.bluetooth.hciattach          u:object_r:vendor_xr6p10_bt_control_prop:s0 exact bool
++vendor.bluetooth.isSSR              u:object_r:vendor_xr6p10_bt_control_prop:s0 exact string
++vendor.wc_transport.stack_bdaddr    u:object_r:vendor_xr6p10_bt_control_prop:s0 exact string
++vendor.wc_transport.patch_dnld_inprog u:object_r:vendor_xr6p10_bt_control_prop:s0 exact string
++vendor.bluetooth.status             u:object_r:vendor_xr6p10_bt_status_prop:s0 exact string
++ro.qualcomm.bt.hci_transport        u:object_r:vendor_xr6p10_bt_config_prop:s0 exact string
++vendor.qcom.bluetooth.soc           u:object_r:vendor_xr6p10_bt_config_prop:s0 exact string
+diff --git a/bluetooth/xr6p10-bt-init.rc b/bluetooth/xr6p10-bt-init.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..95f116a4fa28cfc5cc4e97f8b0017d487b21edc4
+--- /dev/null
++++ b/bluetooth/xr6p10-bt-init.rc
+@@ -0,0 +1,22 @@
++on post-fs-data
++    mkdir /dev/xr6p10-bt 0700 bluetooth bluetooth
++    exec_start vendor.xr6p10-bt-address
++
++service vendor.xr6p10-bt-address /vendor/bin/xr6p10-bt-init address
++    user bluetooth
++    group bluetooth system
++    disabled
++    oneshot
++
++service vendor.xr6p10-hciattach /vendor/bin/xr6p10-bt-init attach
++    user bluetooth
++    group bluetooth system
++    disabled
++    oneshot
++
++on property:vendor.bluetooth.hciattach=true
++    start vendor.xr6p10-hciattach
++
++on property:vendor.bluetooth.hciattach=false
++    stop vendor.xr6p10-hciattach
++    setprop vendor.bluetooth.status off
+diff --git a/device.mk b/device.mk
+index 271bc5a06b80ae3640451aed174ac268d8deb240..2ae277def7e99347eef48eaf2e18ab1d832d0217 100644
+--- a/device.mk
++++ b/device.mk
+@@ -151,6 +151,32 @@ PRODUCT_COPY_FILES += \
+     frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml
+ 
+ audio_config := frameworks/av/services/audiopolicy/config
++ifneq ($(filter bluetooth,$(XR6P10_VENDOR_FEATURES)),)
++ifeq ($(filter wlan,$(XR6P10_VENDOR_FEATURES)),)
++$(error XR6P10 bluetooth requires wlan to start the shared Pronto firmware)
++endif
++PRODUCT_PACKAGES += \
++    Bluetooth \
++    android.hardware.bluetooth@1.0-impl \
++    android.hardware.bluetooth@1.0-service \
++    audio.a2dp.default \
++    libbt-vendor \
++    xr6p10-bt-init
++PRODUCT_PROPERTY_OVERRIDES += \
++    ro.bt.bdaddr_path=/dev/xr6p10-bt/address \
++    ro.qualcomm.bt.hci_transport=smd \
++    ro.vendor.rfkilldisabled=1 \
++    vendor.qcom.bluetooth.soc=smd
++PRODUCT_COPY_FILES += \
++    frameworks/native/data/etc/android.hardware.bluetooth.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth.xml \
++    frameworks/native/data/etc/android.hardware.bluetooth_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.bluetooth_le.xml \
++    $(LOCAL_PATH)/bluetooth/audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
++    $(audio_config)/a2dp_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/a2dp_audio_policy_configuration.xml
++else
++PRODUCT_COPY_FILES += \
++    $(audio_config)/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml
++endif
++
+ ifeq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
+ PRODUCT_PACKAGES += audio.primary.default
+ PRODUCT_COPY_FILES += \
+@@ -171,7 +197,6 @@ endif
+ 
+ PRODUCT_COPY_FILES += \
+     frameworks/av/media/libeffects/data/audio_effects.conf:system/etc/audio_effects.conf \
+-    $(audio_config)/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
+     $(audio_config)/r_submix_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/r_submix_audio_policy_configuration.xml \
+     $(audio_config)/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
+     $(audio_config)/default_volume_tables.xml:$(TARGET_COPY_OUT_VENDOR)/etc/default_volume_tables.xml

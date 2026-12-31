@@ -1,0 +1,31 @@
+Publication scope: build metadata and source changes only
+
+1. Keep binaries out of the public handoff. System images contain proprietary
+   device components, including firmware, graphics libraries, audio calibration,
+   sensor modules and other vendor executables. Extraction from owned hardware
+   and matching file checksums do not establish redistribution rights. Require
+   users to supply their own lawful stock inputs locally. Do not publish the
+   extracted vendor tree, stock kernel, DTBs, factory partitions, backups, logs,
+   per-unit data, signing material or private host information.
+
+2. The Linux kernel is GPL-2.0-only. Before any binary distribution, ensure the
+   complete corresponding source, actual config, patches, toolchain information
+   and applicable build/install scripts and notices are available in a compliant
+   form. The packed kernel appends stock device trees. Establish redistribution
+   rights and applicable source obligations for those independently. The recorded
+   public upstream kernel revision and patch IDs alone are not a source offer.
+
+3. Settings and Trebuchet have Apache-2.0 module notices, not blanket clearance
+   for their entire dependency graph. Preserve required copyright, attribution,
+   license and NOTICE material, identify modifications, and review all transitive
+   dependencies, prebuilt libraries, artwork, fonts, brands and trademarks.
+   In particular, verify rights for the two launcher JARs in APK-PROVENANCE.txt.
+   Do not publish APKs or claim a single license for the ROM. Review licenses
+   separately for the device and vendor tooling and for changes from other authors.
+
+4. This is an unofficial legacy test build. Public development signing keys,
+   privileged applications, optional root and an end-of-life 3.10 kernel make it
+   unsuitable for production security claims. Fingerprints identify build outputs;
+   they are neither authenticity guarantees nor endorsements. No release signing
+   or binary redistribution authorization is provided. Keep experimental artifacts
+   and ARM64 planning material out of the installed Pie release description.

@@ -1,0 +1,57 @@
+From eb5d530674cd3ef5017c7fb6b807d857a5dd9b73 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:56:29 -0800
+Subject: [PATCH 31/37] kernel-port: run the 64-bit test from the recovery
+ partition
+
+The stock bootloader has no command to start an image from RAM.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md | 23 +++++++++++++++--------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index 4c80ff4f141358a6f53468e03e3e90ca943ae15c..f0fcbbdf33bf8e157c91b6c734a3b83dcd243eac 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -34,13 +34,19 @@ Keep the stock bootloader. `lk2nd` runs after it and replaces nothing. `aboot`,
+ `hyp` and `sbl1` must never be written: a mistake there may leave the tablet unable to
+ start, and an unsigned `aboot` may be refused.
+ 
+-Both images are loaded into RAM only. Do not use any `flash`, `erase` or `oem unlock`
+-command. Holding the power button returns to Android.
+-
+-1. `adb reboot bootloader`, then `fastboot devices`.
+-2. `fastboot boot lk2nd.img`. The `lk2nd` menu should appear and `fastboot devices` should
+-   list the tablet again. If the stock bootloader refuses, stop: the alternative is to
+-   write `lk2nd` to the boot partition, which needs its own decision.
++The stock bootloader has no `fastboot boot`, `continue` or `reboot`: they all answer
++`unknown command`. Its fastboot mode is of no use here; hold the power button to leave it.
++
++Instead, put `lk2nd` in the recovery partition for the test. Android stays in the boot
++partition and remains the default, so holding the power button always leads back to it. Do
++not use the boot partition. The test kernel itself is only loaded into RAM.
++
++1. From Android as root, save the recovery partition (TWRP) to the PC and compare hashes.
++   Check that `misc` does not begin with `boot-recovery`, which would make every start
++   go to recovery. Write `lk2nd.img` to `recovery`, read it back and compare. Then
++   `adb reboot recovery`. This sets a flag in the chip that is used once, not `misc`.
++2. The `lk2nd` menu should appear and `fastboot devices` should list the tablet. `lk2nd`
++   supports `boot` and `reboot`. Do not use its `flash`, `erase` or `oem unlock` commands.
+ 3. `fastboot oem log`, then `fastboot get_staged lk2nd.log`. Check that it found
+    `Vizio XR6P10` and the panel.
+ 4. `fastboot boot xr6p10-arm64-test.img`. The screen should show `XR6P10 64-BIT TEST` with
+@@ -48,7 +54,8 @@ command. Holding the power button returns to Android.
+    root shell should appear on the PC. `/tmp/report` has the same text.
+ 5. With the report on screen, swap the USB cable for a plain OTG adapter. If the `usb-id`
+    line changes from `USB-HOST=0` to `USB-HOST=1`, the port's ID pin is on GPIO 110.
+-6. It restarts into Android by itself after 15 minutes.
++6. It restarts into Android by itself after 15 minutes. Then write TWRP back to
++   `recovery` and compare hashes.
+ 
+ The test sets the eMMC read-only, does not use the charger, panel, GPU or CPU voltage
+ drivers, and leaves the USB port in device mode.
+-- 
+2.56.1.windows.1
+

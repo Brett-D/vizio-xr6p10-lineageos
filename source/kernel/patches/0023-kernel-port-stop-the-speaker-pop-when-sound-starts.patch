@@ -1,0 +1,208 @@
+From 6d88c3417327088e2ec61bc3c1148a8918dbe672 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:57:48 -0800
+Subject: [PATCH 23/37] kernel-port: stop the speaker pop when sound starts
+
+Patch 13 turns the speaker amplifier on after the codec has powered up. The
+unused charge limit patch becomes number 14.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |   4 +-
+ ...n-the-speaker-amplifier-on-after-the.patch | 156 ++++++++++++++++++
+ ...-charger-add-a-charge-voltage-limit.patch} |   0
+ 3 files changed, 159 insertions(+), 1 deletion(-)
+ create mode 100644 kernel-port/patches/0013-ASoC-msm8x16-turn-the-speaker-amplifier-on-after-the.patch
+ rename kernel-port/patches/later/{0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch => 0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch} (100%)
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index b0d42155b1591763da76466907d109282d625ee1..352996219fff2e6ae4a2414128563d74995539f1 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -7,7 +7,7 @@ kernel with the tablet's own configuration and device trees.
+ 
+ Android 9 boots on the tablet with patches 1-11. Wi-Fi, Bluetooth audio, speakers,
+ a headset and its microphone, vibration, rotation, the light sensor, the battery
+-level and double-tap wake work. Patch 12 and running unplugged are not confirmed
++level and double-tap wake work. Patches 12 and 13 and running unplugged are not confirmed
+ yet. The charge limit in `patches/later` has not been run and is not built by default.
+ 
+ | | |
+@@ -67,6 +67,8 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 11. Audio: do not wait five seconds for a missing DSP on every codec access.
+ 12. Audio: report a line-out plug as headphones. Some headphones are detected as a
+     line-out, which Android cannot play to on this tablet, so it used the speakers.
++13. Audio: turn the speaker amplifier on after the codec's outputs and off before
++    them, so that starting and stopping sound does not pop.
+ 
+ ## Charge limit
+ 
+diff --git a/kernel-port/patches/0013-ASoC-msm8x16-turn-the-speaker-amplifier-on-after-the.patch b/kernel-port/patches/0013-ASoC-msm8x16-turn-the-speaker-amplifier-on-after-the.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..5c3ed8e4661737879e43596f780dcf2aafa9f971
+--- /dev/null
++++ b/kernel-port/patches/0013-ASoC-msm8x16-turn-the-speaker-amplifier-on-after-the.patch
+@@ -0,0 +1,156 @@
++From 70afadb1d2663d40682626b22b20d39f7c5ecbec Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 14:56:43 -0800
++Subject: [PATCH 13/13] ASoC: msm8x16: turn the speaker amplifier on after the
++ codec
++
++The mixer paths set "Speaker HP Switch" before the codec's headphone outputs
++power up, so the amplifier played their start-up transient as a pop. Turn it on
++once both outputs are up, and off before they go down.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ sound/soc/codecs/msm8x16-wcd.c | 11 ++++++++
++ sound/soc/codecs/msm8x16-wcd.h |  3 +++
++ sound/soc/msm/msm8x16.c        | 47 ++++++++++++++++++++++++++--------
++ 3 files changed, 51 insertions(+), 10 deletions(-)
++
++diff --git a/sound/soc/codecs/msm8x16-wcd.c b/sound/soc/codecs/msm8x16-wcd.c
++index 18e0c8ce..125b46d1 100644
++--- a/sound/soc/codecs/msm8x16-wcd.c
+++++ b/sound/soc/codecs/msm8x16-wcd.c
++@@ -4110,6 +4110,15 @@ static int enable_ext_spk(struct snd_soc_dapm_widget *w, bool enable)
++ }
++ #endif
++ 
+++static void msm8x16_wcd_hph_pa_ready(struct snd_soc_codec *codec, bool ready)
+++{
+++	struct msm8916_asoc_mach_data *pdata =
+++		snd_soc_card_get_drvdata(codec->card);
+++
+++	if (pdata->hph_pa_ready_cb)
+++		pdata->hph_pa_ready_cb(codec, ready);
+++}
+++
++ static int msm8x16_wcd_hph_pa_event(struct snd_soc_dapm_widget *w,
++ 			      struct snd_kcontrol *kcontrol, int event)
++ {
++@@ -4142,6 +4151,7 @@ static int msm8x16_wcd_hph_pa_event(struct snd_soc_dapm_widget *w,
++ 				MSM8X16_WCD_A_ANALOG_RX_HPH_R_TEST, 0x04, 0x04);
++ 			snd_soc_update_bits(codec,
++ 				MSM8X16_WCD_A_CDC_RX2_B6_CTL, 0x01, 0x00);
+++			msm8x16_wcd_hph_pa_ready(codec, true);
++ #ifdef CONFIG_MACH_JALEBI
++ 			enable_ext_spk(w, true);
++ #endif
++@@ -4149,6 +4159,7 @@ static int msm8x16_wcd_hph_pa_event(struct snd_soc_dapm_widget *w,
++ 		break;
++ 
++ 	case SND_SOC_DAPM_PRE_PMD:
+++		msm8x16_wcd_hph_pa_ready(codec, false);
++ 		if (w->shift == 5) {
++ 			snd_soc_update_bits(codec,
++ 				MSM8X16_WCD_A_CDC_RX1_B6_CTL, 0x01, 0x01);
++diff --git a/sound/soc/codecs/msm8x16-wcd.h b/sound/soc/codecs/msm8x16-wcd.h
++index 065f34cd..bb46c703 100644
++--- a/sound/soc/codecs/msm8x16-wcd.h
+++++ b/sound/soc/codecs/msm8x16-wcd.h
++@@ -244,6 +244,9 @@ struct msm8916_asoc_mach_data {
++ 	int audio_sw_gpio;
++ 	int audio_pa_en_gpio;
++ 	unsigned int spk_hp_state;
+++	bool hph_pa_ready;
+++	/* Tells the board that the HPH outputs are up, or about to go down */
+++	void (*hph_pa_ready_cb)(struct snd_soc_codec *codec, bool ready);
++ 	struct regulator *spk_hp_vdd;
++ 	struct mutex spk_hp_mutex;
++ };
++diff --git a/sound/soc/msm/msm8x16.c b/sound/soc/msm/msm8x16.c
++index 6d878687..592c2157 100644
++--- a/sound/soc/msm/msm8x16.c
+++++ b/sound/soc/msm/msm8x16.c
++@@ -403,6 +403,9 @@ static void param_set_mask(struct snd_pcm_hw_params *p, int n, unsigned bit)
++  * HPHL/HPHR feed both outputs on this board. audio_sw connects the headphone
++  * jack and audio_pa_en turns on the speaker amplifier. The stock mixer paths
++  * select between them with "Speaker HP Switch".
+++ *
+++ * They do so before the codec powers up. The amplifier waits for that, and goes
+++ * off before the codec does, so that neither is heard as a pop.
++  */
++ enum {
++ 	SPK_HP_SPK,
++@@ -418,6 +421,23 @@ static const char *const spk_hp_switch_text[] = {
++ static const struct soc_enum spk_hp_switch_enum =
++ 	SOC_ENUM_SINGLE_EXT(4, spk_hp_switch_text);
++ 
+++static void spk_amp_set(struct msm8916_asoc_mach_data *pdata, bool on)
+++{
+++	if (!on) {
+++		gpio_set_value(pdata->audio_pa_en_gpio, 0);
+++		return;
+++	}
+++	if (gpio_get_value(pdata->audio_pa_en_gpio))
+++		return;
+++
+++	/* The number of rising edges selects the amplifier mode */
+++	gpio_set_value(pdata->audio_pa_en_gpio, 1);
+++	udelay(9);
+++	gpio_set_value(pdata->audio_pa_en_gpio, 0);
+++	udelay(9);
+++	gpio_set_value(pdata->audio_pa_en_gpio, 1);
+++}
+++
++ static int spk_hp_switch_set(struct msm8916_asoc_mach_data *pdata,
++ 			     unsigned int state)
++ {
++@@ -435,16 +455,7 @@ static int spk_hp_switch_set(struct msm8916_asoc_mach_data *pdata,
++ 	}
++ 
++ 	gpio_set_value(pdata->audio_sw_gpio, hph);
++-	if (spk) {
++-		/* The number of rising edges selects the amplifier mode */
++-		gpio_set_value(pdata->audio_pa_en_gpio, 1);
++-		udelay(9);
++-		gpio_set_value(pdata->audio_pa_en_gpio, 0);
++-		udelay(9);
++-		gpio_set_value(pdata->audio_pa_en_gpio, 1);
++-	} else {
++-		gpio_set_value(pdata->audio_pa_en_gpio, 0);
++-	}
+++	spk_amp_set(pdata, spk && pdata->hph_pa_ready);
++ 
++ 	if (state == SPK_HP_OFF && pdata->spk_hp_vdd_on) {
++ 		regulator_disable(pdata->spk_hp_vdd);
++@@ -454,6 +465,21 @@ static int spk_hp_switch_set(struct msm8916_asoc_mach_data *pdata,
++ 	return 0;
++ }
++ 
+++static void spk_hp_pa_ready(struct snd_soc_codec *codec, bool ready)
+++{
+++	struct msm8916_asoc_mach_data *pdata =
+++		snd_soc_card_get_drvdata(codec->card);
+++
+++	mutex_lock(&pdata->spk_hp_mutex);
+++	if (ready != pdata->hph_pa_ready) {
+++		pdata->hph_pa_ready = ready;
+++		if (pdata->spk_hp_state == SPK_HP_SPK ||
+++		    pdata->spk_hp_state == SPK_HP_SPKHPH)
+++			spk_amp_set(pdata, ready);
+++	}
+++	mutex_unlock(&pdata->spk_hp_mutex);
+++}
+++
++ static int spk_hp_switch_get(struct snd_kcontrol *kcontrol,
++ 			     struct snd_ctl_elem_value *ucontrol)
++ {
++@@ -525,6 +551,7 @@ static int spk_hp_switch_init(struct platform_device *pdev,
++ 
++ 	mutex_init(&pdata->spk_hp_mutex);
++ 	pdata->spk_hp_state = SPK_HP_OFF;
+++	pdata->hph_pa_ready_cb = spk_hp_pa_ready;
++ 	pdata->has_spk_hp_switch = true;
++ 	return 0;
++ }
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/later/0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/later/0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+similarity index 100%
+rename from kernel-port/patches/later/0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+rename to kernel-port/patches/later/0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+-- 
+2.56.1.windows.1
+

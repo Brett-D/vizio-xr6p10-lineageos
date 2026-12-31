@@ -1,0 +1,32 @@
+XR6P10 Pie artifact index | SHA-256 | metadata only, no downloads
+
+Paths in this file and ARTIFACTS.sha256 are relative to the private lineage16
+artifact root. They are not URLs or files included in the source publication.
+For a local copy, run sha256sum -c /path/to/ARTIFACTS.sha256 from that root.
+Use SHA256SUMS instead to verify the files in this metadata bundle.
+
+CURRENT INSTALLED PAIR (coordinator report, 2026-12-30)
+touch-boost-4bace50/boot.img      9388032 bytes
+  7d52cf60a629702b0828193edad4c7b0ca3097baedb34c51a51a193ef73939ac
+audio-9353c97/system.img          614060324 bytes, Android sparse
+  d9cc7e1e335b63465f4b0df8a9587c55075ec1ba947d3ddb71c29f720d757ae0
+  Expanded ext4 (2684354560 bytes, DONT_CARE ranges zero-filled):
+  c287feedbc3eac5f637630807c890976a9d07924800b452f012c5b481c5ddf45
+  Packed kernel with DTBs:
+  7e7ad6708b00807eb127794e5c1442e5923abcaec36ca969fe5593a2b15ea933
+  Primary-only audio policy XML:
+  3f17d79bbb6609778bf9324a6c442a622955bc808ef08a1c5960be6294658ad3
+The sibling touch-boost-4bace50/system.img is superseded. No recovery or
+userdata image belongs to this set. See APK-PROVENANCE.txt for the two apps.
+
+EXPERIMENTAL HOLD - NOT INSTALLED, NOT A RELEASE
+hifi-6bac579-HOLD/boot.img        9388032 bytes
+  5965e20993f182326d22ed449f5dd0f3a25d2bc69ac18004dd4b689e2a23ce45
+hifi-6bac579-HOLD/system.img      614064420 bytes, Android sparse
+  e234972b72f9804882aa7868a5572b904361432aacccf154c4361634d7c473eb
+  Expanded ext4 (2684354560 bytes, DONT_CARE ranges zero-filled):
+  f3a007b59d850bdb6d298ddfbb8c616d920fc19e8ef2207fa43e7cbb8cf46ecf
+These require each other. Source 6bac5795808979a9de392303c78aef88efa2dcba
+adds a separate kernel patch, audio HAL patch and 24-bit audio policy.
+Never describe this as the running primary-only build or mix the two pairs.
+No on-device audio fidelity or playback claim for the experimental set.

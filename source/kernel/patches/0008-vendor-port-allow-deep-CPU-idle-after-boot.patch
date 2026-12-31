@@ -1,0 +1,43 @@
+From 2cae6cd937c9c8be59e7a43de9e2961f4a6e0105 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:52:41 -0800
+Subject: [PATCH 08/37] vendor-port: allow deep CPU idle after boot
+
+Stock clears lpm_levels.sleep_disabled after boot. Kept separate because deep idle has not been tried on the 3.10.108 kernel.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md   | 3 ++-
+ vendor-port/init/cpu.rc | 5 +++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index d38efb7b2e2545a0a69dc84a16aed59fca7649a8..91fcf77ac938333b0b40487702cecf0e84f9e2ae 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -55,7 +55,8 @@ only CPU0 and CPU4-7, so this turns on the other three fast cores (CPU1-3) at
+ boot, as stock does from a script. It also replaces the kernel's fixed full-speed
+ governor with stock's `interactive` settings for this chip revision (1.0). It needs no extra SELinux rule from `/vendor`;
+ the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
+-still lower the speed or turn cores off when the tablet is hot.
++still lower the speed or turn cores off when the tablet is hot. Once Android has
++started, the file also allows deep CPU idle, which the kernel command line turns off.
+ 
+ ## SELinux
+ 
+diff --git a/vendor-port/init/cpu.rc b/vendor-port/init/cpu.rc
+index 8c845b76002be0ae19b3d1c17a6989a9653ee786..737cac267ca20788d4ba4832b0af9645efcdff16 100644
+--- a/vendor-port/init/cpu.rc
++++ b/vendor-port/init/cpu.rc
+@@ -29,3 +29,8 @@ on boot
+     write /sys/devices/system/cpu/cpu1/online 1
+     write /sys/devices/system/cpu/cpu2/online 1
+     write /sys/devices/system/cpu/cpu3/online 1
++
++# The kernel command line sets lpm_levels.sleep_disabled=1. Clear it only once
++# Android is up, so a deep idle fault cannot be mistaken for a boot failure.
++on property:sys.boot_completed=1
++    write /sys/module/lpm_levels/parameters/sleep_disabled 0
+-- 
+2.56.1.windows.1
+

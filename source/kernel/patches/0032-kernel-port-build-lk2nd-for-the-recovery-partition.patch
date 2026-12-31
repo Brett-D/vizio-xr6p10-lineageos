@@ -1,0 +1,63 @@
+From 65850dd23a7e8e106e1ce3edf48570ae9d329126 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:00:49 -0800
+Subject: [PATCH 32/37] kernel-port: build lk2nd for the recovery partition
+
+Its continue command then starts Android from the boot partition.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md       | 15 ++++++++++++++-
+ kernel-port/linux-6.12/build.sh |  3 ++-
+ 2 files changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index f0fcbbdf33bf8e157c91b6c734a3b83dcd243eac..8d83964b5f1731525e33cdb0924698e24c321885 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -46,7 +46,9 @@ not use the boot partition. The test kernel itself is only loaded into RAM.
+    go to recovery. Write `lk2nd.img` to `recovery`, read it back and compare. Then
+    `adb reboot recovery`. This sets a flag in the chip that is used once, not `misc`.
+ 2. The `lk2nd` menu should appear and `fastboot devices` should list the tablet. `lk2nd`
+-   supports `boot` and `reboot`. Do not use its `flash`, `erase` or `oem unlock` commands.
++   supports `boot`, `reboot` and `continue`, which starts Android. Do not use `flash`,
++   `erase` or `oem unlock`. Do not use `reboot-recovery` either: it writes
++   `boot-recovery` to `misc`.
+ 3. `fastboot oem log`, then `fastboot get_staged lk2nd.log`. Check that it found
+    `Vizio XR6P10` and the panel.
+ 4. `fastboot boot xr6p10-arm64-test.img`. The screen should show `XR6P10 64-BIT TEST` with
+@@ -63,6 +65,17 @@ drivers, and leaves the USB port in device mode.
+ If the screen stays blank after step 4, wait for the USB port for two minutes, then hold
+ the power button.
+ 
++## Keeping fastboot
++
++After the test passes, `lk2nd` can stay in the recovery partition as the tablet's
++fastboot, with TWRP behind it at an offset of 512 KiB. `lk2nd` presents that offset as
++`recovery`. Both fit in the 32 MiB partition. This needs another build that starts TWRP by
++default and stops at the menu only when a key is held. Otherwise a factory reset from
++Android's settings would stop at the menu each time.
++
++Do not put `lk2nd` in the boot partition until TWRP has been started with the tablet's
++buttons alone. If `lk2nd` failed there, those buttons would be the only way back.
++
+ ## Android
+ 
+ Use a 64-bit system with optional 32-bit apps. LineageOS 23.2 rejects new 32-bit
+diff --git a/kernel-port/linux-6.12/build.sh b/kernel-port/linux-6.12/build.sh
+index b728b7b3b66816e149dbb4a707089dc6adf7b879..0575c29a6d7225191f20ae16d46a7ccf30508531 100644
+--- a/kernel-port/linux-6.12/build.sh
++++ b/kernel-port/linux-6.12/build.sh
+@@ -10,7 +10,8 @@ cd "$1"
+ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=xr6p10 KBUILD_BUILD_HOST=build
+ 
+ # Always stop in lk2nd's menu. The tablet's bootloader wants an appended device tree.
+-make -C lk2nd -j"$(nproc)" TOOLCHAIN_PREFIX=arm-none-eabi- LK2ND_FORCE_FASTBOOT=1 \
++# lk2nd goes in the recovery partition, so `continue` starts Android from boot.
++make -C lk2nd -j"$(nproc)" TOOLCHAIN_PREFIX=arm-none-eabi- LK2ND_FORCE_FASTBOOT=1 LK2ND_PARTITION_BASE=recovery \
+ 	LK2ND_ADTBS=apq8039-vizio-xr6p10.dtb LK2ND_QCDTBS= lk2nd-msm8916
+ 
+ out=$PWD/out64
+-- 
+2.56.1.windows.1
+

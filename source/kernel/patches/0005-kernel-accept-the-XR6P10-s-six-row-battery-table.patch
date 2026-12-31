@@ -1,0 +1,62 @@
+From 65bcdfa510dc52b0d082e8f961ed7ffdd2d19122 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:44:52 -0800
+Subject: [PATCH 05/37] kernel: accept the XR6P10's six-row battery table
+
+The battery gauge driver rejected the tablet's profile, so the charger reported a fixed 50%.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  2 ++
+ ...a-allow-six-current-rows-in-the-ACC-.patch | 26 +++++++++++++++++++
+ 2 files changed, 28 insertions(+)
+ create mode 100644 kernel-port/patches/0004-power-batterydata-allow-six-current-rows-in-the-ACC-.patch
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 81526cedff2963618bf5646fb094c27ab284919e..e60c7a1fdf07c699a765c6a78f918ff6cdb8f965 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -41,6 +41,8 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+    tablet has no accessible serial port.
+ 3. Panel: the device tree holds settings for both an AUO and an LG panel. Use
+    the LG set when the bootloader reports LG, as the stock kernel does.
++4. Battery: accept the six current rows in the tablet's battery table. With room
++   for four, the gauge fails to start and the charge level stays at 50%.
+ 
+ ## Notes for the first boot
+ 
+diff --git a/kernel-port/patches/0004-power-batterydata-allow-six-current-rows-in-the-ACC-.patch b/kernel-port/patches/0004-power-batterydata-allow-six-current-rows-in-the-ACC-.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f8fdf5a2b5e8e0d8abcbf7475c8a49e194bbc4b
+--- /dev/null
++++ b/kernel-port/patches/0004-power-batterydata-allow-six-current-rows-in-the-ACC-.patch
+@@ -0,0 +1,26 @@
++From 61394fa51a8f3d5a257b9c7fb9185c81e9426efc Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 11:43:00 -0800
++Subject: [PATCH] power: batterydata: allow six current rows in the ACC table
++
++The Vizio XR6P10 battery profile (mtp_2740mah) has a 6x3 qcom,ibat-acc-lut. With room for only four rows the parser rejects the profile, the VM-BMS probe fails with -EINVAL and the charger reports its default 50% capacity forever. The constant also sizes the table, so the parser's bounds check still holds.
++---
++ include/linux/batterydata-lib.h | 2 +-
++ 1 file changed, 1 insertion(+), 1 deletion(-)
++
++diff --git a/include/linux/batterydata-lib.h b/include/linux/batterydata-lib.h
++index 0fbb64a6..6c245bc6 100644
++--- a/include/linux/batterydata-lib.h
+++++ b/include/linux/batterydata-lib.h
++@@ -24,7 +24,7 @@
++ #define PC_TEMP_ROWS		31
++ #define PC_TEMP_COLS		8
++ 
++-#define ACC_IBAT_ROWS		4
+++#define ACC_IBAT_ROWS		6
++ #define ACC_TEMP_COLS		3
++ 
++ #define MAX_SINGLE_LUT_COLS	20
++-- 
++2.43.0
++
+-- 
+2.56.1.windows.1
+

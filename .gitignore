@@ -1,0 +1,9 @@
+/publication-input/
+/private/
+*.img
+*.bin
+*.apk
+*.zip
+*.tar
+*.gz
+*.xz

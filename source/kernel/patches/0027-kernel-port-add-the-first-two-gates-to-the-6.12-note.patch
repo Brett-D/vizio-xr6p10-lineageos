@@ -1,0 +1,45 @@
+From b3f4da94125c437505758c2513e6fd96b4ae98f5 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:26:44 -0800
+Subject: [PATCH 27/37] kernel-port: add the first two gates to the 6.12 notes
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index 4e221f39b2fb2058e6c21658e6bee6340d40f08b..6d9116d978e245ed61cb7078bc7d126fc0dab18f 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -7,8 +7,25 @@ been built or booted. Checked against Linux 6.12.123 and the stock device tree.
+ 
+ Upstream supports this chip in arm64 only. The 32-bit tree has no MSM8939 board,
+ so start with a 64-bit kernel; it can still run the 32-bit Android userspace.
+-Whether this bootloader can start a 64-bit kernel is unknown and is the first
+-thing to test.
++6.12 is the right version: Android has a 6.12 kernel for Android 16, kernel.org
++plans updates until December 2028, and CIP until 2035.
++
++## First two gates
++
++1. **Starting a 64-bit kernel.** The tablet's bootloader is 32-bit and its firmware
++   has no PSCI. `lk2nd`, a small second bootloader that runs from the boot partition,
++   handles this on similar devices. Whether the XR6P10's TrustZone firmware allows the
++   switch is unknown. Test this before writing anything else.
++2. **All eight cores.** Upstream starts them through the spin table that `lk2nd`
++   provides. The [MSM8939 status page](https://linux-msm.github.io/mainline-status/soc/msm8939)
++   (May 2026) still lists multi-core and CPU speed control as work in progress and CPU
++   idle as missing. Until those work, this kernel would be slower and use more battery
++   than 3.10.
++
++After those, display, audio, Wi-Fi and GPU have upstream drivers for the chip, but each
++needs the board work below. The upstream battery driver gives voltage, not a percentage.
++
++## Device tree
+ 
+ Add `arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts`:
+ 
+-- 
+2.56.1.windows.1
+

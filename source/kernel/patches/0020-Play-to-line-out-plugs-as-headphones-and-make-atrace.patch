@@ -1,0 +1,154 @@
+From 0d3d224c47e7412267ee7e0e3e9ae9af36890485 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:09:56 -0800
+Subject: [PATCH 20/37] Play to line-out plugs as headphones, and make atrace
+ work
+
+Some headphones are detected as a line-out about 3 s after they are plugged
+in. Android has no line-out route on this tablet, so sound stayed on the
+speakers. Kernel patch 12 reports them as headphones. The unused charge limit
+patch becomes number 13.
+
+Mount debugfs on debug builds. The kernel already supports tracing, but
+nothing mounted the folder atrace looks for.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  8 +++--
+ ...-report-a-line-out-plug-as-headphone.patch | 36 +++++++++++++++++++
+ ...-charger-add-a-charge-voltage-limit.patch} |  0
+ vendor-port/README.md                         |  3 ++
+ vendor-port/extractor/src/main.rs             |  1 +
+ vendor-port/init/tracing.rc                   |  4 +++
+ vendor-port/makefiles/XR6P10-vendor.mk        |  4 ++-
+ 7 files changed, 52 insertions(+), 4 deletions(-)
+ create mode 100644 kernel-port/patches/0012-ASoC-wcd-mbhc-v2-report-a-line-out-plug-as-headphone.patch
+ rename kernel-port/patches/later/{0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch => 0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch} (100%)
+ create mode 100644 vendor-port/init/tracing.rc
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 158b39b999fee7001e013978751d66ab435d986a..b0d42155b1591763da76466907d109282d625ee1 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -6,9 +6,9 @@ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+ Android 9 boots on the tablet with patches 1-11. Wi-Fi, Bluetooth audio, speakers,
+-vibration, rotation, the light sensor, the battery level and double-tap wake work.
+-Headphones, the microphone and running unplugged are not confirmed yet. The charge
+-limit in `patches/later` has not been run and is not built by default.
++a headset and its microphone, vibration, rotation, the light sensor, the battery
++level and double-tap wake work. Patch 12 and running unplugged are not confirmed
++yet. The charge limit in `patches/later` has not been run and is not built by default.
+ 
+ | | |
+ |---|---|
+@@ -65,6 +65,8 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 10. Motion sensor: report 1024 counts per g for the MPU6500, as stock does. The
+     values were 16 times too high, so Android ignored them for rotation.
+ 11. Audio: do not wait five seconds for a missing DSP on every codec access.
++12. Audio: report a line-out plug as headphones. Some headphones are detected as a
++    line-out, which Android cannot play to on this tablet, so it used the speakers.
+ 
+ ## Charge limit
+ 
+diff --git a/kernel-port/patches/0012-ASoC-wcd-mbhc-v2-report-a-line-out-plug-as-headphone.patch b/kernel-port/patches/0012-ASoC-wcd-mbhc-v2-report-a-line-out-plug-as-headphone.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..1b851a4daf0d414c54f5e6b821d20ee93c92d794
+--- /dev/null
++++ b/kernel-port/patches/0012-ASoC-wcd-mbhc-v2-report-a-line-out-plug-as-headphone.patch
+@@ -0,0 +1,36 @@
++From ed8c34e3a3d17f93dd29fca9a826a2c1b7f0bc1f Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 14:06:45 -0800
++Subject: [PATCH 12/12] ASoC: wcd-mbhc-v2: report a line-out plug as headphones
++
++Some headphones are first reported as a headset and, after the 3 s plug check,
++as a line-out. Android has no line-out route on this tablet, so sound went to
++the speakers with the plug still in. Only the reported type changes; the driver
++still tracks the plug as a line-out internally.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ sound/soc/codecs/wcd-mbhc-v2.c | 7 +++++++
++ 1 file changed, 7 insertions(+)
++
++diff --git a/sound/soc/codecs/wcd-mbhc-v2.c b/sound/soc/codecs/wcd-mbhc-v2.c
++index af89cc66..a8206a0a 100644
++--- a/sound/soc/codecs/wcd-mbhc-v2.c
+++++ b/sound/soc/codecs/wcd-mbhc-v2.c
++@@ -71,6 +71,13 @@ enum wcd_mbhc_cs_mb_en_flag {
++ static void wcd_mbhc_jack_report(struct wcd_mbhc *mbhc,
++ 				struct snd_soc_jack *jack, int status, int mask)
++ {
+++	/*
+++	 * The XR6P10's only wired output is the headphone jack. Android has no
+++	 * route for a line-out, so it would keep playing on the speakers.
+++	 */
+++	if (jack == &mbhc->headset_jack && (status & SND_JACK_LINEOUT))
+++		status = (status & ~SND_JACK_LINEOUT) | SND_JACK_HEADPHONE;
+++
++ 	snd_soc_jack_report(jack, status, mask);
++ }
++ 
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/later/0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+similarity index 100%
+rename from kernel-port/patches/later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+rename to kernel-port/patches/later/0013-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 7f0ea8b597764627fc879299663d8e4562a85fb9..f46110670e38573d80b05a35583bfd4e62d1fa38 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -71,6 +71,9 @@ governor with stock's `interactive` settings for this chip revision (1.0). It ne
+ the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
+ still lower the speed or turn cores off when the tablet is hot.
+ 
++On debug builds, `/vendor/etc/init/xr6p10-tracing.rc` mounts debugfs so that
++`atrace` works from a normal `adb shell`, without root.
++
+ ## Audio
+ 
+ `audio` needs a kernel with patch 7 from `kernel-port`: the stock mixer paths use
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index a236a5b44ca3f8736dd327d0b2fb3f5366f01796..6821fd03d3e36dd3be079c106dd7ca98e180fa67 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -41,6 +41,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "init/battery.rc",
+     "init/cpu.rc",
+     "init/thermal.rc",
++    "init/tracing.rc",
+     "init/ueventd.gpu-wlan-audio-bluetooth-video.rc",
+     "init/ueventd.gpu-wlan-audio.rc",
+     "init/ueventd.gpu-wlan.rc",
+diff --git a/vendor-port/init/tracing.rc b/vendor-port/init/tracing.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f982009db864071f95402948ccc8ea729b08f43
+--- /dev/null
++++ b/vendor-port/init/tracing.rc
+@@ -0,0 +1,4 @@
++# atrace and systrace need debugfs, which Android 9 leaves to the device to mount.
++# Debug builds only. atrace.rc sets the permissions later, in late-init.
++on early-init && property:ro.debuggable=1
++    mount debugfs debugfs /sys/kernel/debug
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index d77d0148ad2a7bcf54e567b08ea359d8e808d068..1bf4945ba1ee54b44a835b75e1a19353604999d0 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -21,7 +21,9 @@ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan-audio-bluetooth-vid
+ else
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
+-PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-cpu.rc
++PRODUCT_COPY_FILES += \
++    $(XR6P10_VENDOR)/init/cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-cpu.rc \
++    $(XR6P10_VENDOR)/init/tracing.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-tracing.rc
+ endif
+ 
+ PRODUCT_COPY_FILES += $(foreach f,$(filter audio thermal battery wlan,$(XR6P10_VENDOR_FEATURES)),\
+-- 
+2.56.1.windows.1
+

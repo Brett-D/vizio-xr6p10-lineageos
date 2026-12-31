@@ -1,0 +1,81 @@
+From 9e2ecbcd93a5a4268ad86be35c217290b8c38b82 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:35:17 -0800
+Subject: [PATCH 11/21] XR6P10: provide a Pie Settings fix for the missing
+ hotspot service
+
+Carry a standalone patch against LineageOS Settings 4ea4fd76. Clear the hotspot condition when WifiManager is absent rather than advertising unsupported Wi-Fi or suppressing the dashboard.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .gitattributes                          |  1 +
+ README.md                               | 19 ++++++++++++++++++-
+ patches/settings-optional-hotspot.patch | 10 ++++++++++
+ 3 files changed, 29 insertions(+), 1 deletion(-)
+ create mode 100644 patches/settings-optional-hotspot.patch
+
+diff --git a/.gitattributes b/.gitattributes
+index 4705ac42bfa5ecfd912e3b27d121aa4c7c36ee87..dce5f03eb1510e3108872a899a0b94849aa3086d 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -2,6 +2,7 @@
+ /BoardConfig.mk text eol=lf
+ /device.mk text eol=lf
+ /lineage_XR6P10.mk text eol=lf
++/patches/*.patch text eol=lf
+ /rootdir/* text eol=lf
+ /sepolicy/* text eol=lf
+ *.kl text eol=lf
+diff --git a/README.md b/README.md
+index 148fdd86ce0d46cc2dd36d74d4512df898ccc96d..932b041662a1bdd67472da95af22ae42c5ab22ba 100644
+--- a/README.md
++++ b/README.md
+@@ -13,7 +13,19 @@ LineageOS `lineage-16.0` source tree, including `vendor/lineage`, Lineage
+ policy, the MSM8916 CAF projects and AOSP SwiftShader. Place the packed
+ ARM32 Pie kernel at `device/vizio/XR6P10/zImage-dtb` before building.
+ It is intentionally not checked in. Do not rename the stock `kernel` to
+-satisfy this dependency. From the Lineage root:
++satisfy this dependency.
++
++For LineageOS 16 Settings revision `4ea4fd76`, apply the following patch
++once from the Lineage root before building. Without the Wi-Fi feature,
++Pie does not start `WifiService`, and the unpatched Settings dashboard
++crashes when it checks the hotspot state. The patch keeps the normal
++hotspot check when Wi-Fi is available.
++
++```sh
++git -C packages/apps/Settings apply "$PWD/device/vizio/XR6P10/patches/settings-optional-hotspot.patch"
++```
++
++From the Lineage root:
+ 
+ ```sh
+ source build/envsetup.sh
+@@ -21,6 +33,11 @@ lunch lineage_XR6P10-userdebug
+ m bootimage recoveryimage systemimage
+ ```
+ 
++For just the dashboard fix, use the same product and vendor features as
++the existing build. `m Settings` rebuilds the platform-signed APK;
++`m systemimage` packages it into the system image. No boot or recovery
++change is required.
++
+ For the original Omni tree, use `lunch omni_XR6P10-eng` and `m recoveryimage`
+ instead. Never share the build output directory between the two trees.
+ The Lineage product is registered only when its Wi-Fi tablet configuration
+diff --git a/patches/settings-optional-hotspot.patch b/patches/settings-optional-hotspot.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1904e7a9a7eb7200f12b25ca40dc4f878beac1e
+--- /dev/null
++++ b/patches/settings-optional-hotspot.patch
+@@ -0,0 +1,10 @@
++diff --git a/src/com/android/settings/dashboard/conditional/HotspotCondition.java b/src/com/android/settings/dashboard/conditional/HotspotCondition.java
++--- a/src/com/android/settings/dashboard/conditional/HotspotCondition.java
+++++ b/src/com/android/settings/dashboard/conditional/HotspotCondition.java
++@@ -50,5 +50,4 @@ public class HotspotCondition extends Condition {
++     @Override
++     public void refreshState() {
++-        boolean wifiTetherEnabled = mWifiManager.isWifiApEnabled();
++-        setActive(wifiTetherEnabled);
+++        setActive(mWifiManager != null && mWifiManager.isWifiApEnabled());
++     }

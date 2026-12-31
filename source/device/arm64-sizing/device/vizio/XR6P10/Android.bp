@@ -1,0 +1,6 @@
+prebuilt_etc {
+    name: "fstab.xr6p10",
+    src: "fstab.xr6p10",
+    vendor: true,
+    ramdisk_available: true,
+}

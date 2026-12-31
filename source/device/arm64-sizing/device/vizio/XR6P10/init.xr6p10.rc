@@ -1,0 +1,7 @@
+import /vendor/etc/init/hw/init.mainline.rc
+
+on early-fs
+    mkdir /mnt/vendor/persist 0755 root root
+
+on fs
+    mount_all /vendor/etc/fstab.xr6p10 --early

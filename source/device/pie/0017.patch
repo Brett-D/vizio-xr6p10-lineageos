@@ -1,0 +1,205 @@
+From 2ca07e13ffcbd3a41775c5752423e32c0d63fa73 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:48:22 -0800
+Subject: [PATCH 17/21] XR6P10: integrate TMD27713 adaptive brightness and
+ covered-wake detection
+
+Use the stock brightness mapping and native sensor HAL. Gate the optical inputs on matching kernels and leave the Lineage proximity check opt-in.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ BoardConfig.mk                                |  3 +++
+ README.md                                     | 20 +++++++++++++--
+ device.mk                                     | 11 ++++++++
+ sensors/sepolicy/file_contexts                |  4 +--
+ sensors/sepolicy/genfs_contexts               |  2 +-
+ sensors/sepolicy/hal_sensors_default.te       | 10 ++++----
+ .../base/core/res/res/values/config.xml       | 25 +++++++++++++++++++
+ .../lineage/res/res/values/config.xml         |  4 +++
+ sensors/tmd27713/sepolicy/file_contexts       |  3 +++
+ sensors/tmd27713/tmd27713.rc                  |  8 ++++++
+ 10 files changed, 80 insertions(+), 10 deletions(-)
+ create mode 100644 sensors/tmd27713/overlay/frameworks/base/core/res/res/values/config.xml
+ create mode 100644 sensors/tmd27713/overlay/lineage-sdk/lineage/res/res/values/config.xml
+ create mode 100644 sensors/tmd27713/sepolicy/file_contexts
+ create mode 100644 sensors/tmd27713/tmd27713.rc
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 432c9e68b7ac3f1c532b182ae2bfa06a186f9d02..f1ba507498afc0561c2fe05653aa61627c1d7049 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -79,6 +79,9 @@ endif
+ ifneq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
+ DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/sensors/manifest.xml
+ BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sensors/sepolicy
++ifeq ($(XR6P10_TMD27713),true)
++BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sensors/tmd27713/sepolicy
++endif
+ endif
+ 
+ ifeq ($(XR6P10_TAP_TO_WAKE),true)
+diff --git a/README.md b/README.md
+index 6f9185e1de09bff4425615fa66626f3c013754ff..6ea4c02e4a4361ced465cc14c4c3d6cc60b0b527 100644
+--- a/README.md
++++ b/README.md
+@@ -145,7 +145,7 @@ The `sensors` feature needs the private `sensors.native.so`,
+ Pie supplies the multi-HAL wrapper and HIDL service. The MPU6500 must
+ register `accelerometer` and `gyroscope` input devices and the
+ `MPU6500-accel` and `MPU6500-gyro` sensor classes. Only the accelerometer
+-feature is declared. Auto-rotate defaults on for new users; existing users
++feature is declared for this chip. Auto-rotate defaults on for new users; existing users
+ retain their Display preference. Check `dumpsys sensorservice` for an
+ accelerometer and test portrait and landscape on hardware.
+ 
+@@ -167,6 +167,22 @@ standard pickup and significant-motion pulses were disabled. Restoring
+ this on Pie requires a working motion interrupt and a SystemUI pulse
+ trigger, not a synthetic power key or continuous screen-off polling.
+ 
++### Ambient light and proximity
++
++With `sensors` selected and a kernel that drives the TMD27713, also set
++`export XR6P10_TMD27713=true` before lunch. Leave it unset on MPU-only
++kernels. The same native HAL handles `light` and `proximity` input events;
++no extra vendor library is needed. In `dumpsys sensorservice` check for
++non-wake-up light and wake-up proximity sensors, then confirm that lux
++changes and distance switches between 0 cm (near) and 5 cm (far).
++
++In **Settings > Display**, Adaptive brightness uses the stock lux curve.
++**Prevent accidental wake-up** is opt-in: it checks proximity for a
++double-tap wake, not the power button. Lineage wakes normally if the
++sensor does not respond within 250 ms. Covering an already lit display
++only blanks it when an app holds `PROXIMITY_SCREEN_OFF_WAKE_LOCK`.
++This does not enable suspend while covered or change the sleep guard.
++
+ ## Board and storage
+ 
+ Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039
+@@ -253,7 +269,7 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | Wi-Fi | Advertised only with `wlan`. Pronto is built into the Pie kernel; do not load the stock module. The HAL selects station or AP mode through `/sys/module/wlan/parameters/fwpath`. Verify firmware startup, scanning and association on hardware. |
+ | Audio | The generic primary HAL has no physical output. The optional `audio` configuration targets speakers and the wired jack; verify both routes on hardware. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+-| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 support is optional. TMD27713 light/proximity and Bluetooth are not integrated. |
++| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 support are optional. Bluetooth is not integrated. |
+ 
+ Lineage retains the stock `lpm_levels.sleep_disabled=1` for initial
+ bring-up. Unlike stock it has no post-boot low-power transition yet.
+diff --git a/device.mk b/device.mk
+index d3ef9928a500a6144f6ef0752b756b5079e1492e..40cda4e7c5ddfc948034bac89db45691db50effa 100644
+--- a/device.mk
++++ b/device.mk
+@@ -100,6 +100,17 @@ PRODUCT_COPY_FILES += \
+     frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml
+ endif
+ 
++ifeq ($(XR6P10_TMD27713),true)
++ifeq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
++$(error XR6P10_TMD27713 requires sensors in XR6P10_VENDOR_FEATURES)
++endif
++DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/sensors/tmd27713/overlay
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/sensors/tmd27713/tmd27713.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-tmd27713.rc \
++    frameworks/native/data/etc/android.hardware.sensor.light.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.light.xml \
++    frameworks/native/data/etc/android.hardware.sensor.proximity.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.proximity.xml
++endif
++
+ PRODUCT_PACKAGES += \
+     android.hardware.audio@2.0-impl \
+     android.hardware.audio@2.0-service \
+diff --git a/sensors/sepolicy/file_contexts b/sensors/sepolicy/file_contexts
+index 4736e1e0a3e158d13d5afb60eaacee534d04e2d4..f61485b1f0bdc5934714e2ef04e69fa7c4bb6692 100644
+--- a/sensors/sepolicy/file_contexts
++++ b/sensors/sepolicy/file_contexts
+@@ -1,2 +1,2 @@
+-/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+(/.*)?  u:object_r:vendor_xr6p10_sysfs_mpu:s0
+-/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+/MPU6500-(accel|gyro)/(enable|poll_delay|max_latency|flush)  u:object_r:vendor_xr6p10_sysfs_mpu_control:s0
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+(/.*)?  u:object_r:vendor_xr6p10_sysfs_sensor:s0
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+/MPU6500-(accel|gyro)/(enable|poll_delay|max_latency|flush)  u:object_r:vendor_xr6p10_sysfs_sensor_control:s0
+diff --git a/sensors/sepolicy/genfs_contexts b/sensors/sepolicy/genfs_contexts
+index 6649b8b9ad0b827f49ed0d48ef211fefdf1316ed..95b6700b596cc611808eebf4df74126b13fd25ca 100644
+--- a/sensors/sepolicy/genfs_contexts
++++ b/sensors/sepolicy/genfs_contexts
+@@ -1 +1 @@
+-genfscon sysfs /class/sensors u:object_r:vendor_xr6p10_sysfs_mpu:s0
++genfscon sysfs /class/sensors u:object_r:vendor_xr6p10_sysfs_sensor:s0
+diff --git a/sensors/sepolicy/hal_sensors_default.te b/sensors/sepolicy/hal_sensors_default.te
+index 4c172fa15e3160e1b353d94e1de15d265585137f..4cc52e2dd5c0e980883164507dd7b5c717904165 100644
+--- a/sensors/sepolicy/hal_sensors_default.te
++++ b/sensors/sepolicy/hal_sensors_default.te
+@@ -1,8 +1,8 @@
+-type vendor_xr6p10_sysfs_mpu, fs_type, sysfs_type;
+-type vendor_xr6p10_sysfs_mpu_control, fs_type, sysfs_type;
++type vendor_xr6p10_sysfs_sensor, fs_type, sysfs_type;
++type vendor_xr6p10_sysfs_sensor_control, fs_type, sysfs_type;
+ 
+ allow hal_sensors_default input_device:dir r_dir_perms;
+ allow hal_sensors_default input_device:chr_file r_file_perms;
+-r_dir_file(hal_sensors_default, vendor_xr6p10_sysfs_mpu)
+-allow hal_sensors_default vendor_xr6p10_sysfs_mpu_control:file rw_file_perms;
+-allow vendor_init vendor_xr6p10_sysfs_mpu_control:file setattr;
++r_dir_file(hal_sensors_default, vendor_xr6p10_sysfs_sensor)
++allow hal_sensors_default vendor_xr6p10_sysfs_sensor_control:file rw_file_perms;
++allow vendor_init vendor_xr6p10_sysfs_sensor_control:file setattr;
+diff --git a/sensors/tmd27713/overlay/frameworks/base/core/res/res/values/config.xml b/sensors/tmd27713/overlay/frameworks/base/core/res/res/values/config.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..203a0ad980141c17c6882019fbfb23df9350e0a4
+--- /dev/null
++++ b/sensors/tmd27713/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -0,0 +1,25 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_automatic_brightness_available">true</bool>
++
++    <!-- XR6P10.03.02.00.04 lux breakpoints; Pie supplies the first point at 0 lux. -->
++    <integer-array name="config_autoBrightnessLevels">
++        <item>10</item>
++        <item>30</item>
++        <item>60</item>
++        <item>100</item>
++        <item>150</item>
++        <item>210</item>
++        <item>255</item>
++    </integer-array>
++    <integer-array name="config_autoBrightnessLcdBacklightValues">
++        <item>10</item>
++        <item>20</item>
++        <item>40</item>
++        <item>70</item>
++        <item>110</item>
++        <item>160</item>
++        <item>200</item>
++        <item>255</item>
++    </integer-array>
++</resources>
+diff --git a/sensors/tmd27713/overlay/lineage-sdk/lineage/res/res/values/config.xml b/sensors/tmd27713/overlay/lineage-sdk/lineage/res/res/values/config.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ad2b1c274680713234ccff24c77764b2c43f4ee
+--- /dev/null
++++ b/sensors/tmd27713/overlay/lineage-sdk/lineage/res/res/values/config.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_proximityCheckOnWake">true</bool>
++</resources>
+diff --git a/sensors/tmd27713/sepolicy/file_contexts b/sensors/tmd27713/sepolicy/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1452e541b8383f79d18afdd6503d264eaf88dc47
+--- /dev/null
++++ b/sensors/tmd27713/sepolicy/file_contexts
+@@ -0,0 +1,3 @@
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0039/input/input[0-9]+(/.*)?  u:object_r:vendor_xr6p10_sysfs_sensor:s0
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0039/input/input[0-9]+/tmd27713-(light|proximity)/(enable|max_latency|flush)  u:object_r:vendor_xr6p10_sysfs_sensor_control:s0
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0039/input/input[0-9]+/tmd27713-light/poll_delay  u:object_r:vendor_xr6p10_sysfs_sensor_control:s0
+diff --git a/sensors/tmd27713/tmd27713.rc b/sensors/tmd27713/tmd27713.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..bee51de129b21be75e2ea1273a2a7d2212720490
+--- /dev/null
++++ b/sensors/tmd27713/tmd27713.rc
+@@ -0,0 +1,8 @@
++on post-fs-data
++    chown system system /sys/class/sensors/tmd27713-light/enable
++    chown system system /sys/class/sensors/tmd27713-light/poll_delay
++    chown system system /sys/class/sensors/tmd27713-light/max_latency
++    chown system system /sys/class/sensors/tmd27713-light/flush
++    chown system system /sys/class/sensors/tmd27713-proximity/enable
++    chown system system /sys/class/sensors/tmd27713-proximity/max_latency
++    chown system system /sys/class/sensors/tmd27713-proximity/flush

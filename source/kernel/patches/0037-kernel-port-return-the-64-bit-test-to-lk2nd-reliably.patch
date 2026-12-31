@@ -1,0 +1,234 @@
+From b7d56f3d783729a07a246f0c2552dd69180a846d Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:41:11 -0800
+Subject: [PATCH 37/37] kernel-port: return the 64-bit test to lk2nd reliably
+
+The stock bootloader reads the restart reason from the PMIC, and the test kernel lacked the PMIC driver that sets it and the restart type.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md          | 18 +++++---
+ kernel-port/linux-6.12/build.sh    |  2 +-
+ kernel-port/linux-6.12/linux.patch | 30 +++++---------
+ kernel-port/linux-6.12/lk2nd.patch | 66 +++++++++++++++++++++++++++++-
+ kernel-port/linux-6.12/test.config |  3 +-
+ 5 files changed, 89 insertions(+), 30 deletions(-)
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index cd9d70ee8d80c7d1d998b69e3d1b542ad8c6386e..83b76f35f666e67756b4855a960436923b9e7ffb 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -2,7 +2,7 @@
+ 
+ A separate project. The Android 9 ROM does not need it. A small test kernel and the
+ `lk2nd` bootloader build from `linux-6.12/`. The kernel starts in QEMU with eight
+-cores. `lk2nd` works on the tablet. It started an earlier version of the test kernel, and Android was back 5 min 16 s later, as the test's 5-minute timer predicts. No log was kept, so that is not proof. Checked against Linux 6.12.124 and the
++cores. `lk2nd` works on the tablet, and it started the test kernel twice. Android came back 5 min 16 s later with the test's timer at 5 minutes, and about 3 min 15 s later with it at 3, so the 64-bit kernel and the test program ran. There is no log yet, so the number of cores is not known. Checked against Linux 6.12.124 and the
+ stock device tree.
+ 
+ ## Base
+@@ -63,12 +63,18 @@ not use the boot partition. The test kernel itself is only loaded into RAM.
+    the screen and USB port did not work.
+ 7. `fastboot reboot` starts Android. Write TWRP back to `recovery` and compare hashes.
+ 
+-The log survives because the test asks for a warm restart (`reboot=warm`). Without that the
+-PMIC does a hard reset, which cuts the power to the RAM. Stock and the Android 9 kernel
+-restart that way, so their `ramoops` logs are lost too, as far as seen so far.
++The log survives because `lk2nd` prepares a warm restart into the recovery partition before
++it starts Linux (`lk2nd.return-recovery`). Without that the PMIC does a hard reset, which
++cuts the power to the RAM. The stock bootloader reads the request from bits 2-7 of PMIC
++register `0x88f`, not from the usual address in the chip's internal memory, and clears it.
+ 
+-If the tablet returns to Android instead of `lk2nd`, the kernel crashed or was reset. If it
+-does neither within 5 minutes, it hung: hold the power button.
++A crash also returns to `lk2nd`. If nothing happens for 5 minutes, hold the power button. That
++may lead to `lk2nd` once; `fastboot reboot` then starts Android.
++
++`lk2nd` only covers the first 288,784 bytes of the partition. To put TWRP back, write the
++first 512 KiB of its backup rather than all 32 MiB, then compare the whole partition. A
++32 MiB write from Android once failed and stopped other writes (see patch 15 in
++[README.md](README.md)).
+ The test sets the eMMC read-only, does not use the charger, panel, GPU or CPU voltage
+ drivers, and leaves the USB port in device mode.
+ 
+diff --git a/kernel-port/linux-6.12/build.sh b/kernel-port/linux-6.12/build.sh
+index 81b6181ba472a8eb66854da885bc325db6140477..82d2fc4a007ba8c7e81d0fc305164ceeb8e605cc 100644
+--- a/kernel-port/linux-6.12/build.sh
++++ b/kernel-port/linux-6.12/build.sh
+@@ -46,6 +46,6 @@ cat "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/dts/qcom/$dtb.dtb" > k
+ lk2nd/lk2nd/scripts/mkbootimg --base 0x80000000 --kernel_offset 0x80000 \
+ 	--ramdisk_offset 0x4000000 --second_offset 0xf00000 --tags_offset 0x3e00000 \
+ 	--pagesize 2048 --kernel kernel-dtb --ramdisk initrd.gz -o "$name.img" \
+-	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 lk2nd.pass-ramoops=zap reboot=warm clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
++	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 lk2nd.pass-ramoops=zap lk2nd.return-recovery reboot=warm clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
+ cp lk2nd/build-lk2nd-msm8916/lk2nd.img .
+ sha256sum lk2nd.img "$name.img"
+diff --git a/kernel-port/linux-6.12/linux.patch b/kernel-port/linux-6.12/linux.patch
+index 0e7a62627cd60dc3c7e91412a92acf42ab480f20..fbe2cb371e608b7b88921b0aaee9469e83b7b7fe 100644
+--- a/kernel-port/linux-6.12/linux.patch
++++ b/kernel-port/linux-6.12/linux.patch
+@@ -1,12 +1,12 @@
+-From c14558ec2fdbfe5051d4ba60a29ba9c8e3da81a3 Mon Sep 17 00:00:00 2001
++From 203859182e82d2e8835d8b395aefbc231c5d40a4 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 16:46:01 -0800
+ Subject: [PATCH 1/2] arm64: dts: qcom: add Vizio XR6P10
+ 
+ ---
+- arch/arm64/boot/dts/qcom/Makefile             |   1 +
+- .../boot/dts/qcom/apq8039-vizio-xr6p10.dts    | 107 ++++++++++++++++++
+- 2 files changed, 108 insertions(+)
++ arch/arm64/boot/dts/qcom/Makefile             |  1 +
++ .../boot/dts/qcom/apq8039-vizio-xr6p10.dts    | 99 +++++++++++++++++++
++ 2 files changed, 100 insertions(+)
+  create mode 100644 arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+ 
+ diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+@@ -23,10 +23,10 @@ index b13c169ec..6c51626b9 100644
+  dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-ifc6640.dtb
+ diff --git a/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+ new file mode 100644
+-index 000000000..304258a83
++index 000000000..8c5e6c3e9
+ --- /dev/null
+ +++ b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+-@@ -0,0 +1,107 @@
++@@ -0,0 +1,99 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +
+ +/dts-v1/;
+@@ -81,18 +81,10 @@ index 000000000..304258a83
+ +	};
+ +};
+ +
+-+&soc {
+-+	/* The bootloader starts the recovery partition, where lk2nd is, on this value */
+-+	sram@8600000 {
+-+		compatible = "qcom,msm8916-imem", "syscon", "simple-mfd";
+-+		reg = <0x08600000 0x1000>;
+-+
+-+		reboot-mode {
+-+			compatible = "syscon-reboot-mode";
+-+			offset = <0x65c>;
+-+			mode-normal = <0x77665502>;
+-+			mode-android = <0x0>;
+-+		};
+++&pm8916_0 {
+++	/* For the test: always restart into the recovery partition, where lk2nd is */
+++	pon@800 {
+++		mode-normal = <0x1>;
+ +	};
+ +};
+ +
+@@ -138,7 +130,7 @@ index 000000000..304258a83
+ 2.43.0
+ 
+ 
+-From c1957377cad7351607c1067e8f6d777afac6e6da Mon Sep 17 00:00:00 2001
++From ae793f896d56376bf6e3627d8af049074acdfa03 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 23:06:54 -0800
+ Subject: [PATCH 2/2] arm64: dts: qcom: apq8039-vizio-xr6p10: add a second test
+diff --git a/kernel-port/linux-6.12/lk2nd.patch b/kernel-port/linux-6.12/lk2nd.patch
+index c2f94bea4690bfc69cb76e111b9546bfa304333f..3e1f63407e3a16627e59397726c5e689f0201400 100644
+--- a/kernel-port/linux-6.12/lk2nd.patch
++++ b/kernel-port/linux-6.12/lk2nd.patch
+@@ -1,7 +1,7 @@
+ From db3e068fe938cb6dc3dc823c359e517596b0efe4 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 16:46:00 -0800
+-Subject: [PATCH 1/2] dts: msm8916: add Vizio XR6P10
++Subject: [PATCH 1/3] dts: msm8916: add Vizio XR6P10
+ 
+ ---
+  .../dts/msm8916/apq8039-vizio-xr6p10.dts      | 28 +++++++++++++++++++
+@@ -62,7 +62,7 @@ index 8632fcc..7076bbe 100644
+ From 06237fdb8b84cd85531101b4a0c448ac11d24553 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 17:03:52 -0800
+-Subject: [PATCH 2/2] fastboot: use a USB ID that Google's Windows driver knows
++Subject: [PATCH 2/3] fastboot: use a USB ID that Google's Windows driver knows
+ 
+ ---
+  app/aboot/fastboot.c | 3 ++-
+@@ -85,3 +85,65 @@ index c6b8e90..f08dfd2 100644
+ -- 
+ 2.43.0
+ 
++
++From 8cad844494b9bb6f90405940dd761f5cf7bebb2d Mon Sep 17 00:00:00 2001
++From: Copilot <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 23:33:33 -0800
++Subject: [PATCH 3/3] ramoops: allow returning to the recovery partition
++
++---
++ lk2nd/ramoops/return.c | 32 ++++++++++++++++++++++++++++++++
++ lk2nd/ramoops/rules.mk |  1 +
++ 2 files changed, 33 insertions(+)
++ create mode 100644 lk2nd/ramoops/return.c
++
++diff --git a/lk2nd/ramoops/return.c b/lk2nd/ramoops/return.c
++new file mode 100644
++index 0000000..eea6f0d
++--- /dev/null
+++++ b/lk2nd/ramoops/return.c
++@@ -0,0 +1,32 @@
+++// SPDX-License-Identifier: BSD-3-Clause
+++
+++#include <boot.h>
+++#include <debug.h>
+++#include <pm8x41.h>
+++#include <pm8x41_hw.h>
+++#include <reboot.h>
+++#include <target.h>
+++
+++#include <lk2nd/util/cmdline.h>
+++
+++/*
+++ * With "lk2nd.return-recovery", the next restart keeps the RAM and starts the
+++ * recovery partition, even if the OS crashes. When lk2nd is there, this brings
+++ * back "fastboot oem ramoops". The previous bootloader clears the request.
+++ */
+++static int lk2nd_return_recovery(void *dtb, const char *cmdline, enum boot_type boot_type)
+++{
+++	uint8_t value;
+++
+++	if (boot_type & (BOOT_DOWNSTREAM | BOOT_LK2ND))
+++		return 0;
+++	if (!lk2nd_cmdline_scan(cmdline, "lk2nd.return-recovery"))
+++		return 0;
+++
+++	value = REG_READ(PON_SOFT_RB_SPARE) & 0x03;
+++	REG_WRITE(PON_SOFT_RB_SPARE, value | (RECOVERY_MODE << 2));
+++	pmic_reset_configure(PON_PSHOLD_WARM_RESET);
+++	dprintf(INFO, "Next restart: recovery, warm (%#x)\n", REG_READ(PON_SOFT_RB_SPARE));
+++	return 0;
+++}
+++DEV_TREE_UPDATE(lk2nd_return_recovery);
++diff --git a/lk2nd/ramoops/rules.mk b/lk2nd/ramoops/rules.mk
++index d8856fb..98963aa 100644
++--- a/lk2nd/ramoops/rules.mk
+++++ b/lk2nd/ramoops/rules.mk
++@@ -4,3 +4,4 @@ MODULES += lib/libfdt
++ 
++ OBJS += \
++ 	$(LOCAL_DIR)/ramoops.o \
+++	$(LOCAL_DIR)/return.o \
++-- 
++2.43.0
++
+diff --git a/kernel-port/linux-6.12/test.config b/kernel-port/linux-6.12/test.config
+index b9c10a789dbd1ec17c802b9f89b338d12b34d260..91d3ee1876b308ca689894c71cb61fb498376de0 100644
+--- a/kernel-port/linux-6.12/test.config
++++ b/kernel-port/linux-6.12/test.config
+@@ -72,6 +72,5 @@ CONFIG_DEBUG_INFO_NONE=y
+ CONFIG_DEBUG_INFO_BTF=n
+ CONFIG_ARM64_VA_BITS_39=y
+ CONFIG_CRYPTO_DEV_QCE=n
+-CONFIG_SYSCON_REBOOT_MODE=y
+-CONFIG_MFD_SYSCON=y
++CONFIG_POWER_RESET_QCOM_PON=y
+ CONFIG_DEBUG_FS=y
+-- 
+2.56.1.windows.1
+

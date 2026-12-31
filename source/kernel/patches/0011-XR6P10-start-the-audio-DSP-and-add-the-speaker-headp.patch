@@ -1,0 +1,624 @@
+From 6e3846bc4871ae0a2e095885001bb675ecf84ad5 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:32:47 -0800
+Subject: [PATCH 11/37] XR6P10: start the audio DSP and add the
+ speaker/headphone switch
+
+The sound card waited for an audio DSP that nothing started, and the
+kernel lacked the Speaker HP Switch control used by the stock mixer paths.
+
+Kernel patch 7 adds the control. The audio feature now starts the modem
+firmware that hosts the DSP, ships irsc_util and rmt_storage with enforcing
+policy, and has its own ueventd file for gpu, wlan and audio.
+
+Not run on the tablet yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |   5 +-
+ ...-the-XR6P10-speaker-headphone-switch.patch | 276 ++++++++++++++++++
+ vendor-port/README.md                         |  36 ++-
+ vendor-port/extractor/src/main.rs             |   6 +
+ vendor-port/init/audio.rc                     |  21 ++
+ vendor-port/init/ueventd.gpu-wlan-audio.rc    |   7 +
+ vendor-port/makefiles/XR6P10-vendor.mk        |   6 +-
+ vendor-port/proprietary-files.txt             |  10 +-
+ vendor-port/sepolicy/audio/device.te          |   1 +
+ vendor-port/sepolicy/audio/file_contexts      |   3 +
+ vendor-port/sepolicy/audio/firmware.te        |   4 +
+ vendor-port/sepolicy/audio/irsc_util.te       |   6 +
+ vendor-port/sepolicy/audio/rmt_storage.te     |  22 ++
+ 13 files changed, 389 insertions(+), 14 deletions(-)
+ create mode 100644 kernel-port/patches/0007-ASoC-msm8x16-add-the-XR6P10-speaker-headphone-switch.patch
+ create mode 100644 vendor-port/init/audio.rc
+ create mode 100644 vendor-port/init/ueventd.gpu-wlan-audio.rc
+ create mode 100644 vendor-port/sepolicy/audio/device.te
+ create mode 100644 vendor-port/sepolicy/audio/firmware.te
+ create mode 100644 vendor-port/sepolicy/audio/irsc_util.te
+ create mode 100644 vendor-port/sepolicy/audio/rmt_storage.te
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 8b7bcb5202bfb933ea1cb273cfc4fd9a7a033a72..67639e24db4a455d752fd6631e45e87c3841b9e6 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,7 +5,7 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-Android 9 boots on the tablet with patches 1-3. Patches 4-6 have been built but
++Android 9 boots on the tablet with patches 1-3. Patches 4-7 have been built but
+ not yet run on it.
+ 
+ | | |
+@@ -50,6 +50,9 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+    `/sys/class/gesture/gesture_ft5x06/enable` with the screen on. A double tap
+    sends `KEY_WAKEUP` from `ft5x06_ts`. If the touch firmware rejects the mode, the
+    log says `double-tap wake unavailable` and the touchscreen turns off as usual.
++7. Audio: add Vizio's `Speaker HP Switch` control (`SPK`, `HPH`, `SPKHPH`, `OFF`),
++   which drives the speaker amplifier and the switch between speakers and headphone
++   jack. Also ask the audio DSP for its version again if the first query fails.
+ 
+ ## Notes for the first boot
+ 
+diff --git a/kernel-port/patches/0007-ASoC-msm8x16-add-the-XR6P10-speaker-headphone-switch.patch b/kernel-port/patches/0007-ASoC-msm8x16-add-the-XR6P10-speaker-headphone-switch.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..deaf8bcedb9f7e04e27de05bb218149517b85f42
+--- /dev/null
++++ b/kernel-port/patches/0007-ASoC-msm8x16-add-the-XR6P10-speaker-headphone-switch.patch
+@@ -0,0 +1,276 @@
++From 34e7feead9fdef9d5869d0b965049b20d1383ced Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 12:25:49 -0800
++Subject: [PATCH] ASoC: msm8x16: add the XR6P10 speaker/headphone switch
++
++The XR6P10 drives both its speaker amplifier and its headphone jack from
++HPHL/HPHR. Two GPIOs in the stock device tree, qcom,audio-sw and
++qcom,audio-pa-en, choose between them, and the stock mixer paths set them
++with a "Speaker HP Switch" control that this driver does not have.
++
++Add the control when qcom,audio-sw is present. The amplifier is turned
++off when only the headphones are selected.
++
++Also stop deferring the probe when the DSP version query fails. The card
++is already registered by then, so freeing its data leaves dangling
++pointers. Repeat the query on the next use instead.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ sound/soc/codecs/msm8x16-wcd.h |  10 +++
++ sound/soc/msm/msm8x16.c        | 157 +++++++++++++++++++++++++++++++--
++ sound/soc/msm/qdsp6v2/q6core.c |   3 +-
++ 3 files changed, 163 insertions(+), 7 deletions(-)
++
++diff --git a/sound/soc/codecs/msm8x16-wcd.h b/sound/soc/codecs/msm8x16-wcd.h
++index 4d336099..065f34cd 100644
++--- a/sound/soc/codecs/msm8x16-wcd.h
+++++ b/sound/soc/codecs/msm8x16-wcd.h
++@@ -210,6 +210,8 @@ struct wcd_imped_i_ref {
++ 	int offset;
++ };
++ 
+++struct regulator;
+++
++ struct msm8916_asoc_mach_data {
++ 	int codec_type;
++ 	int ext_pa;
++@@ -236,6 +238,14 @@ struct msm8916_asoc_mach_data {
++ 	void __iomem *vaddr_gpio_mux_pcm_ctl;
++ 	struct on_demand_supply wsa_switch_supply;
++ 	struct snd_info_entry *codec_root;
+++	/* Speaker amplifier and headphone switch on the board */
+++	bool has_spk_hp_switch;
+++	bool spk_hp_vdd_on;
+++	int audio_sw_gpio;
+++	int audio_pa_en_gpio;
+++	unsigned int spk_hp_state;
+++	struct regulator *spk_hp_vdd;
+++	struct mutex spk_hp_mutex;
++ };
++ 
++ struct msm8x16_wcd_pdata {
++diff --git a/sound/soc/msm/msm8x16.c b/sound/soc/msm/msm8x16.c
++index 57be1614..6d878687 100644
++--- a/sound/soc/msm/msm8x16.c
+++++ b/sound/soc/msm/msm8x16.c
++@@ -15,6 +15,7 @@
++ #include <linux/gpio.h>
++ #include <linux/of_gpio.h>
++ #include <linux/platform_device.h>
+++#include <linux/regulator/consumer.h>
++ #include <linux/slab.h>
++ #include <linux/mfd/pm8xxx/pm8921.h>
++ #include <linux/qpnp/clkdiv.h>
++@@ -398,6 +399,136 @@ static void param_set_mask(struct snd_pcm_hw_params *p, int n, unsigned bit)
++ 		m->bits[bit >> 5] |= (1 << (bit & 31));
++ 	}
++ }
+++/*
+++ * HPHL/HPHR feed both outputs on this board. audio_sw connects the headphone
+++ * jack and audio_pa_en turns on the speaker amplifier. The stock mixer paths
+++ * select between them with "Speaker HP Switch".
+++ */
+++enum {
+++	SPK_HP_SPK,
+++	SPK_HP_HPH,
+++	SPK_HP_SPKHPH,
+++	SPK_HP_OFF,
+++};
+++
+++static const char *const spk_hp_switch_text[] = {
+++	"SPK", "HPH", "SPKHPH", "OFF"
+++};
+++
+++static const struct soc_enum spk_hp_switch_enum =
+++	SOC_ENUM_SINGLE_EXT(4, spk_hp_switch_text);
+++
+++static int spk_hp_switch_set(struct msm8916_asoc_mach_data *pdata,
+++			     unsigned int state)
+++{
+++	bool hph = state == SPK_HP_HPH || state == SPK_HP_SPKHPH;
+++	bool spk = state == SPK_HP_SPK || state == SPK_HP_SPKHPH;
+++	int ret;
+++
+++	if (state != SPK_HP_OFF && !pdata->spk_hp_vdd_on) {
+++		ret = regulator_enable(pdata->spk_hp_vdd);
+++		if (ret) {
+++			pr_err("%s: cannot enable vdd: %d\n", __func__, ret);
+++			return ret;
+++		}
+++		pdata->spk_hp_vdd_on = true;
+++	}
+++
+++	gpio_set_value(pdata->audio_sw_gpio, hph);
+++	if (spk) {
+++		/* The number of rising edges selects the amplifier mode */
+++		gpio_set_value(pdata->audio_pa_en_gpio, 1);
+++		udelay(9);
+++		gpio_set_value(pdata->audio_pa_en_gpio, 0);
+++		udelay(9);
+++		gpio_set_value(pdata->audio_pa_en_gpio, 1);
+++	} else {
+++		gpio_set_value(pdata->audio_pa_en_gpio, 0);
+++	}
+++
+++	if (state == SPK_HP_OFF && pdata->spk_hp_vdd_on) {
+++		regulator_disable(pdata->spk_hp_vdd);
+++		pdata->spk_hp_vdd_on = false;
+++	}
+++	pdata->spk_hp_state = state;
+++	return 0;
+++}
+++
+++static int spk_hp_switch_get(struct snd_kcontrol *kcontrol,
+++			     struct snd_ctl_elem_value *ucontrol)
+++{
+++	struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
+++	struct msm8916_asoc_mach_data *pdata =
+++		snd_soc_card_get_drvdata(codec->card);
+++
+++	ucontrol->value.enumerated.item[0] = pdata->spk_hp_state;
+++	return 0;
+++}
+++
+++static int spk_hp_switch_put(struct snd_kcontrol *kcontrol,
+++			     struct snd_ctl_elem_value *ucontrol)
+++{
+++	struct snd_soc_codec *codec = snd_kcontrol_chip(kcontrol);
+++	struct msm8916_asoc_mach_data *pdata =
+++		snd_soc_card_get_drvdata(codec->card);
+++	unsigned int state = ucontrol->value.enumerated.item[0];
+++	int ret = 0;
+++
+++	if (state >= ARRAY_SIZE(spk_hp_switch_text))
+++		return -EINVAL;
+++
+++	mutex_lock(&pdata->spk_hp_mutex);
+++	if (state != pdata->spk_hp_state) {
+++		ret = spk_hp_switch_set(pdata, state);
+++		if (!ret)
+++			ret = 1;
+++	}
+++	mutex_unlock(&pdata->spk_hp_mutex);
+++	return ret;
+++}
+++
+++static const struct snd_kcontrol_new spk_hp_switch_controls[] = {
+++	SOC_ENUM_EXT("Speaker HP Switch", spk_hp_switch_enum,
+++		     spk_hp_switch_get, spk_hp_switch_put),
+++};
+++
+++static int spk_hp_switch_init(struct platform_device *pdev,
+++			      struct msm8916_asoc_mach_data *pdata)
+++{
+++	struct device *dev = &pdev->dev;
+++	int ret;
+++
+++	if (!of_find_property(dev->of_node, "qcom,audio-sw", NULL))
+++		return 0;
+++
+++	pdata->audio_sw_gpio = of_get_named_gpio(dev->of_node,
+++						 "qcom,audio-sw", 0);
+++	if (pdata->audio_sw_gpio < 0)
+++		return pdata->audio_sw_gpio;
+++	pdata->audio_pa_en_gpio = of_get_named_gpio(dev->of_node,
+++						    "qcom,audio-pa-en", 0);
+++	if (pdata->audio_pa_en_gpio < 0)
+++		return pdata->audio_pa_en_gpio;
+++
+++	pdata->spk_hp_vdd = devm_regulator_get(dev, "vdd");
+++	if (IS_ERR(pdata->spk_hp_vdd))
+++		return PTR_ERR(pdata->spk_hp_vdd);
+++
+++	ret = devm_gpio_request_one(dev, pdata->audio_sw_gpio,
+++				    GPIOF_OUT_INIT_LOW, "audio_sw");
+++	if (ret)
+++		return ret;
+++	ret = devm_gpio_request_one(dev, pdata->audio_pa_en_gpio,
+++				    GPIOF_OUT_INIT_LOW, "audio_pa_en");
+++	if (ret)
+++		return ret;
+++
+++	mutex_init(&pdata->spk_hp_mutex);
+++	pdata->spk_hp_state = SPK_HP_OFF;
+++	pdata->has_spk_hp_switch = true;
+++	return 0;
+++}
+++
++ static int msm8x16_mclk_event(struct snd_soc_dapm_widget *w,
++ 			      struct snd_kcontrol *kcontrol, int event);
++ 
++@@ -1983,12 +2114,17 @@ static int msm_audrx_init(struct snd_soc_pcm_runtime *rtd)
++ 	struct snd_soc_codec *codec = rtd->codec;
++ 	struct snd_soc_dapm_context *dapm = &codec->dapm;
++ 	struct snd_soc_dai *cpu_dai = rtd->cpu_dai;
+++	struct msm8916_asoc_mach_data *pdata =
+++		snd_soc_card_get_drvdata(rtd->card);
++ 	int ret = -ENOMEM;
++ 
++ 	pr_debug("%s(),dev_name%s\n", __func__, dev_name(cpu_dai->dev));
++ 
++ 	snd_soc_add_codec_controls(codec, msm_snd_controls,
++ 				ARRAY_SIZE(msm_snd_controls));
+++	if (pdata->has_spk_hp_switch)
+++		snd_soc_add_codec_controls(codec, spk_hp_switch_controls,
+++				ARRAY_SIZE(spk_hp_switch_controls));
++ 
++ 	snd_soc_dapm_new_controls(dapm, msm8x16_dapm_widgets,
++ 				ARRAY_SIZE(msm8x16_dapm_widgets));
++@@ -3827,6 +3963,13 @@ static int msm8x16_asoc_machine_probe(struct platform_device *pdev)
++ 		goto err;
++ 	}
++ 
+++	ret = spk_hp_switch_init(pdev, pdata);
+++	if (ret) {
+++		dev_err(&pdev->dev, "speaker/headphone switch failed (%d)\n",
+++			ret);
+++		goto err;
+++	}
+++
++ 	ret = snd_soc_register_card(card);
++ 	if (ret) {
++ 		dev_err(&pdev->dev, "snd_soc_register_card failed (%d)\n",
++@@ -3834,13 +3977,13 @@ static int msm8x16_asoc_machine_probe(struct platform_device *pdev)
++ 		goto err;
++ 	}
++ 
+++	/*
+++	 * The card is registered, so do not free its data here. The version is
+++	 * read again on first use.
+++	 */
++ 	ret = core_get_adsp_ver();
++-	if (ret < 0) {
++-		ret = -EPROBE_DEFER;
++-		dev_info(&pdev->dev, "%s: Get adsp version failed (%d)\n",
++-				__func__, ret);
++-		goto err;
++-	}
+++	if (ret < 0)
+++		dev_warn(&pdev->dev, "Get adsp version failed (%d)\n", ret);
++ 
++ 	return 0;
++ err:
++@@ -3871,6 +4014,8 @@ static int msm8x16_asoc_machine_remove(struct platform_device *pdev)
++ 	if (pdata->vaddr_gpio_mux_pcm_ctl)
++ 		iounmap(pdata->vaddr_gpio_mux_pcm_ctl);
++ 	snd_soc_unregister_card(card);
+++	if (pdata->has_spk_hp_switch)
+++		spk_hp_switch_set(pdata, SPK_HP_OFF);
++ 	mutex_destroy(&pdata->cdc_mclk_mutex);
++ 	return 0;
++ }
++diff --git a/sound/soc/msm/qdsp6v2/q6core.c b/sound/soc/msm/qdsp6v2/q6core.c
++index 49acce8a..77d58b47 100644
++--- a/sound/soc/msm/qdsp6v2/q6core.c
+++++ b/sound/soc/msm/qdsp6v2/q6core.c
++@@ -407,7 +407,8 @@ fail_cmd:
++ 
++ enum q6_subsys_image q6core_get_avs_version(void)
++ {
++-	if (q6core_lcl.q6_core_avs_version == 0)
+++	if (q6core_lcl.q6_core_avs_version == 0 ||
+++	    q6core_lcl.q6_core_avs_version == Q6_SUBSYS_INVALID)
++ 		core_get_adsp_ver();
++ 	return q6core_lcl.q6_core_avs_version;
++ }
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index ff654e1c78e820e5d758738263e3e1dabf1044cd..69c064f1f4a4cfff72b7b5a08b24541f53a14a96 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -12,7 +12,7 @@ is off by default, so the software-rendered first boot does not depend on it.
+     cargo run --release --manifest-path vendor-port/extractor/Cargo.toml -- \
+         XR6P10-system.img LINEAGE/vendor/vizio/XR6P10
+ 
+-The tool reads the raw ext4 image directly. It checks all 68 files (27 MB)
++The tool reads the raw ext4 image directly. It checks all 72 files (27 MB)
+ against the SHA-256 values in `proprietary-files.txt` before writing anything,
+ and refuses an output directory that is not empty. Do not publish the output.
+ 
+@@ -34,7 +34,7 @@ last column conditional.
+ | Feature | Adds | Remove from the device tree when enabled |
+ |---|---|---|
+ | `gpu` | Adreno 405 driver and firmware, CAF gralloc, composer and memtrack | `ro.hardware.egl=swiftshader`, `ro.opengles.version=131072` |
+-| `audio` | CAF audio HAL, stock mixer paths and calibration | generic `primary_audio_policy_configuration.xml` copy line |
++| `audio` | CAF audio HAL, stock mixer paths and calibration, audio DSP start, `rmt_storage` and `irsc_util` | generic `primary_audio_policy_configuration.xml` copy line |
+ | `thermal` | stock `thermal-engine` and its configuration | |
+ | `battery` | stock `vm_bms` battery gauge service | |
+ | `wlan` | Pronto firmware, `wcnss_service`, Wi-Fi HAL, supplicant, hostapd | |
+@@ -49,7 +49,8 @@ sensor HAL, `/vendor/etc/sensors/hals.conf` and the SELinux rules.
+ 
+ Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
+ own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`;
+-`gpu wlan` adds `/dev/wcnss_wlan` and `/dev/wcnss_ctrl`. The
++`gpu wlan` adds `/dev/wcnss_wlan` and `/dev/wcnss_ctrl`, and `gpu wlan audio` also
++adds `/dev/msm_audio_cal` and `/dev/msm_rtac`. `sensors` makes no difference. The
+ file and the policy are part of the boot ramdisk, so flash the matching `boot.img`
+ and `system.img` together. It has to be in the root directory because `ueventd` starts before
+ `/system` is mounted.
+@@ -61,6 +62,25 @@ governor with stock's `interactive` settings for this chip revision (1.0). It ne
+ the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
+ still lower the speed or turn cores off when the tablet is hot.
+ 
++## Audio
++
++`audio` needs a kernel with patch 7 from `kernel-port`: the stock mixer paths use
++Vizio's `Speaker HP Switch` control for both the speakers and the headphone jack.
++
++The audio DSP runs inside the modem firmware (`/firmware/image/modem.*`), so
++`/vendor/etc/init/xr6p10-audio.rc` starts the modem processor early in boot, as
++stock does. The sound card registers once it is running. The policy uses the
++device tree's `vendor_xr6p10_firmware` type, so it does not compile without it.
++
++`rmt_storage` lets that firmware read **and write** the tablet's own `modemst1`,
++`modemst2`, `fsg` and `fsc` partitions, as on stock. Back them up first.
++
++After booting, check in this order:
++
++1. `cat /sys/bus/msm_subsys/devices/subsys*/name` and `.../state`: `modem` is `ONLINE`.
++2. `cat /proc/asound/cards` lists a card.
++3. `tinymix "Speaker HP Switch"` shows `SPK`, `HPH`, `SPKHPH` and `OFF`.
++
+ ## SELinux
+ 
+ Each enabled feature adds its own small enforcing policy. The policy does not
+@@ -77,8 +97,8 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+   specific to each tablet. The build links to `/persist` and never copies it.
+ - Stock has no `audio_platform_info.xml`, so the CAF default is used. Volume or
+   echo cancellation may need tuning.
+-- If headphones are not detected, set `config_useDevInputEventForAudioJack` in
+-  the framework overlay.
++- Headphone detection needs `config_useDevInputEventForAudioJack` in the
++  framework overlay.
+ - Not covered: Bluetooth, hardware video decoding, hardware-backed
+   keys and Vizio's display colour service. The kernel source has no driver for
+   the light sensor (TMD27713).
+@@ -86,10 +106,10 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+ ## What was checked
+ 
+ - The extractor ran against the stock image and every hash matched.
+-- The generated makefiles were parsed with GNU make for no features, one
+-  feature and all features. There were no duplicate destinations.
++- The generated makefiles were parsed with GNU make for no features, `audio`,
++  `gpu wlan`, `gpu wlan sensors audio` and all features. There were no duplicate destinations.
+ - The policy compiled with `checkpolicy`, including neverallow rules, for each
+-  feature and for all of them, in `user` and `userdebug`, together with the
++  feature, for `gpu wlan audio` and for all of them, in `user` and `userdebug`, together with the
+   LineageOS 16 platform policy and the device tree's own policy.
+ - Missing symbols in the stock libraries were looked for, but nothing has been
+   loaded on Android 9.
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index e7b25709c817756d03537ec35aa0b503a7c88327..ac283789e9123d5ed4fcb27348ef175e4bc060a7 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -28,16 +28,22 @@ const PRODUCT_MK: &str = include_str!("../../makefiles/XR6P10-vendor.mk");
+ const TREE_FILES: &[(&str, &str)] = embed![
+     "configs/primary_audio_policy_configuration.xml",
+     "configs/wpa_supplicant_overlay.conf",
++    "init/audio.rc",
+     "init/battery.rc",
+     "init/cpu.rc",
+     "init/thermal.rc",
++    "init/ueventd.gpu-wlan-audio.rc",
+     "init/ueventd.gpu-wlan.rc",
+     "init/ueventd.gpu.rc",
+     "init/ueventd.qcom.rc",
+     "init/wlan.rc",
+     "manifests/gpu.xml",
+     "manifests/wlan.xml",
++    "sepolicy/audio/device.te",
+     "sepolicy/audio/file_contexts",
++    "sepolicy/audio/firmware.te",
++    "sepolicy/audio/irsc_util.te",
++    "sepolicy/audio/rmt_storage.te",
+     "sepolicy/battery/device.te",
+     "sepolicy/battery/file_contexts",
+     "sepolicy/battery/vm_bms.te",
+diff --git a/vendor-port/init/audio.rc b/vendor-port/init/audio.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..6cc64ae5a904bf1418465cdd554cd6199448a635
+--- /dev/null
++++ b/vendor-port/init/audio.rc
+@@ -0,0 +1,21 @@
++# The audio DSP is part of the modem firmware, and the kernel starts it only when
++# 1 is written here. The write returns when the firmware is running; the sound
++# card then registers by itself. "related" makes a firmware crash restart that
++# processor instead of the whole tablet.
++on early-boot
++    write /sys/bus/msm_subsys/devices/subsys0/restart_level related
++    write /sys/bus/msm_subsys/devices/subsys1/restart_level related
++    write /sys/bus/msm_subsys/devices/subsys2/restart_level related
++    write /sys/kernel/boot_adsp/boot 1
++
++# The kernel holds back messages between processors until the rules are loaded.
++service irsc_util /vendor/bin/irsc_util /vendor/etc/sec_config
++    class core
++    user root
++    oneshot
++
++# Reads and writes the modem's own partitions (modemst1, modemst2, fsg, fsc) when
++# the firmware asks for them, as stock does. It drops root after opening them.
++service rmt_storage /vendor/bin/rmt_storage
++    class core
++    user root
+diff --git a/vendor-port/init/ueventd.gpu-wlan-audio.rc b/vendor-port/init/ueventd.gpu-wlan-audio.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..6eae24247621028b5d44dd3fd8ae49ceedca5fb4
+--- /dev/null
++++ b/vendor-port/init/ueventd.gpu-wlan-audio.rc
+@@ -0,0 +1,7 @@
++# Installed as /ueventd.qcom.rc when gpu, wlan and audio are the only features.
++/dev/ion                  0664   system     system
++/dev/kgsl-3d0             0666   system     system
++/dev/msm_audio_cal        0660   system     audio
++/dev/msm_rtac             0660   system     audio
++/dev/wcnss_wlan           0660   system     system
++/dev/wcnss_ctrl           0660   system     system
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index b54bc074a000459c893f9057f3508c5a0dc2eab0..6379a7f297ba8d35b40564adf4582d39e2fa1fed 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -6,7 +6,7 @@ ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
+ $(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
+ endif
+ 
+-# ueventd reads a single /ueventd.qcom.rc, so gpu and gpu+wlan get shorter ones.
++# ueventd reads a single /ueventd.qcom.rc, so the usual sets get shorter ones.
+ # sort makes the match independent of the order the features are listed in.
+ # sensors is ignored because it needs no device node of its own.
+ ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
+@@ -14,13 +14,15 @@ ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),gpu)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu.rc:root/ueventd.qcom.rc
+ else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),gpu wlan)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan.rc:root/ueventd.qcom.rc
++else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),audio gpu wlan)
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan-audio.rc:root/ueventd.qcom.rc
+ else
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-cpu.rc
+ endif
+ 
+-PRODUCT_COPY_FILES += $(foreach f,$(filter thermal battery wlan,$(XR6P10_VENDOR_FEATURES)),\
++PRODUCT_COPY_FILES += $(foreach f,$(filter audio thermal battery wlan,$(XR6P10_VENDOR_FEATURES)),\
+     $(XR6P10_VENDOR)/init/$(f).rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-$(f).rc)
+ 
+ ifneq ($(filter gpu,$(XR6P10_VENDOR_FEATURES)),)
+diff --git a/vendor-port/proprietary-files.txt b/vendor-port/proprietary-files.txt
+index 34ec3dfb0b630bf1729895bf4324f9377e4c9397..94276c062d6fac62ff0212b4a27fd37c39aa938a 100644
+--- a/vendor-port/proprietary-files.txt
++++ b/vendor-port/proprietary-files.txt
+@@ -28,8 +28,15 @@ etc/firmware/a420_pm4.fw:vendor/firmware/a420_pm4.fw|1ceae8d135274534f109d3cbc12
+ 
+ [audio thermal]
+ vendor/lib/libdiag.so:vendor/lib/libdiag.so|53707361676a7b946df5fcc1b0c74a3f39ac37dc7989453ad68babbb9cda6ec3
++vendor/lib/libqmi_common_so.so:vendor/lib/libqmi_common_so.so|d25aefa8f62b75e90eacd2efb4b69cd27fe0c373e70bf5cd2e4525dffaffcde2
++vendor/lib/libqmi_encdec.so:vendor/lib/libqmi_encdec.so|6f0d5dd5ca131e4cef8deb28493170ad12b870d7864895f934fe9c7a0375853f
++vendor/lib/libsmemlog.so:vendor/lib/libsmemlog.so|88345cfb164ded35b244a2dac0cb114d362848fae43dd36013545ba5853051a5
+ 
+ [audio]
++bin/irsc_util:vendor/bin/irsc_util|1a8b20bfae0f343448647f30a9d4fd2d30e9aa07ea550ea155c7979ff40a73a4
++bin/rmt_storage:vendor/bin/rmt_storage|e5cfc684975f0ffe09f27ed59717dd4c5f5a14c6a9e85c4d75008937a688ee25
++vendor/lib/libqmi_csi.so:vendor/lib/libqmi_csi.so|2e7b01156d04dc5d7540a390071e9aca593b6664567d5adaec749454c750fef7
++etc/sec_config:vendor/etc/sec_config|a3932e3b688f8c533299e5b254a056aac85cb384e0ef4f60fd2404a8f5c711ec
+ vendor/lib/libacdb-fts.so:vendor/lib/libacdb-fts.so|e9768c5d83924863629dd1435b42a6124b89c73b518b07b7184d58ded0387ba6
+ vendor/lib/libacdbloader.so:vendor/lib/libacdbloader.so|b5ae29c4dbd2c9799b03c5d6f6ba0e61acf9d8c514bda12be7a7d46c13b8cee2
+ vendor/lib/libacdbrtac.so:vendor/lib/libacdbrtac.so|16f55bbd30578a31db75f152b2628b445bf6e00f379d62023611a594837382c6
+@@ -51,10 +58,7 @@ vendor/lib/libidl.so:vendor/lib/libidl.so|0daee1ccdbd01899c10ed30c6adbd2ae8bbda8
+ vendor/lib/libmdmdetect.so:vendor/lib/libmdmdetect.so|f4aff0a771c46d5ae2cc06174ea3e62e426ee30f0fa3d4ca08915b480cd9eb09
+ vendor/lib/libqmi_cci.so:vendor/lib/libqmi_cci.so|90096c972774b0893c9bc96dc18d87f2cd37f63aebdea96bedda171d545d8f8c
+ vendor/lib/libqmi_client_qmux.so:vendor/lib/libqmi_client_qmux.so|68d708ce1e4507398f5186d6b611afd2c471dd09abf04c2f50905e9aee8c558a
+-vendor/lib/libqmi_common_so.so:vendor/lib/libqmi_common_so.so|d25aefa8f62b75e90eacd2efb4b69cd27fe0c373e70bf5cd2e4525dffaffcde2
+-vendor/lib/libqmi_encdec.so:vendor/lib/libqmi_encdec.so|6f0d5dd5ca131e4cef8deb28493170ad12b870d7864895f934fe9c7a0375853f
+ vendor/lib/libqmiservices.so:vendor/lib/libqmiservices.so|71221e69228f29d35f875100debd10f748ac1e9049246b05c02490e8007a0aff
+-vendor/lib/libsmemlog.so:vendor/lib/libsmemlog.so|88345cfb164ded35b244a2dac0cb114d362848fae43dd36013545ba5853051a5
+ vendor/lib/libthermalioctl.so:vendor/lib/libthermalioctl.so|1dc99c12cb315de1fda4eeeb3c7ed28d64abb836e687f993fd81bb5062d1a9d0
+ etc/thermal-engine.conf:system/etc/thermal-engine.conf|fb4eb6b87404cbf79c682f56c5c4e56329153546fe200b5c2cdc70d30905c7eb
+ 
+diff --git a/vendor-port/sepolicy/audio/device.te b/vendor-port/sepolicy/audio/device.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd69f0d84c9b74cef113137872cf9c29f9daa992
+--- /dev/null
++++ b/vendor-port/sepolicy/audio/device.te
+@@ -0,0 +1 @@
++type vendor_xr6p10_modem_efs_block_device, dev_type;
+diff --git a/vendor-port/sepolicy/audio/file_contexts b/vendor-port/sepolicy/audio/file_contexts
+index c80339d65e76a909b903dda4cfbb4af521f1d8d6..2bba8d521bd7fd5c3f66c0f9e8a8a9480f9b1948 100644
+--- a/vendor-port/sepolicy/audio/file_contexts
++++ b/vendor-port/sepolicy/audio/file_contexts
+@@ -1 +1,4 @@
+ /dev/msm_(audio_cal|rtac)                                   u:object_r:audio_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/(modemst1|modemst2|fsg|fsc)   u:object_r:vendor_xr6p10_modem_efs_block_device:s0
++/(vendor|system/vendor)/bin/irsc_util                       u:object_r:vendor_xr6p10_irsc_util_exec:s0
++/(vendor|system/vendor)/bin/rmt_storage                     u:object_r:vendor_xr6p10_rmt_storage_exec:s0
+diff --git a/vendor-port/sepolicy/audio/firmware.te b/vendor-port/sepolicy/audio/firmware.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..3951dcbd80cf56c86616fb86c62efc2c77e33be8
+--- /dev/null
++++ b/vendor-port/sepolicy/audio/firmware.te
+@@ -0,0 +1,4 @@
++# Modem firmware in /firmware. The kernel reads it as the process that wrote to
++# boot_adsp (vendor_init) and falls back to ueventd. The device tree declares the type.
++r_dir_file(vendor_init, vendor_xr6p10_firmware)
++r_dir_file(ueventd, vendor_xr6p10_firmware)
+diff --git a/vendor-port/sepolicy/audio/irsc_util.te b/vendor-port/sepolicy/audio/irsc_util.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..e27441f9fdfa87965c5c005b987a7aac68052082
+--- /dev/null
++++ b/vendor-port/sepolicy/audio/irsc_util.te
+@@ -0,0 +1,6 @@
++type vendor_xr6p10_irsc_util, domain;
++type vendor_xr6p10_irsc_util_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(vendor_xr6p10_irsc_util)
++
++allow vendor_xr6p10_irsc_util self:socket create_socket_perms;
++allowxperm vendor_xr6p10_irsc_util self:socket ioctl { 0xc300-0xc305 };
+diff --git a/vendor-port/sepolicy/audio/rmt_storage.te b/vendor-port/sepolicy/audio/rmt_storage.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..21681cbf222ba54508aadad710d0162cd366f8d6
+--- /dev/null
++++ b/vendor-port/sepolicy/audio/rmt_storage.te
+@@ -0,0 +1,22 @@
++type vendor_xr6p10_rmt_storage, domain;
++type vendor_xr6p10_rmt_storage_exec, exec_type, vendor_file_type, file_type;
++init_daemon_domain(vendor_xr6p10_rmt_storage)
++
++# Memory shared with the modem.
++r_dir_file(vendor_xr6p10_rmt_storage, sysfs)
++allow vendor_xr6p10_rmt_storage uio_device:chr_file rw_file_perms;
++
++allow vendor_xr6p10_rmt_storage block_device:dir r_dir_perms;
++allow vendor_xr6p10_rmt_storage vendor_xr6p10_modem_efs_block_device:blk_file rw_file_perms;
++
++# It exits if it cannot open the wake lock files.
++wakelock_use(vendor_xr6p10_rmt_storage)
++
++# net_raw: the kernel requires it to offer an IPC router service after the
++# switch from root to group net_raw.
++allow vendor_xr6p10_rmt_storage self:capability { setpcap setgid setuid net_raw };
++allow vendor_xr6p10_rmt_storage self:socket create_socket_perms;
++allowxperm vendor_xr6p10_rmt_storage self:socket ioctl { 0xc300-0xc305 };
++
++# Real-time I/O priority; it carries on without it.
++dontaudit vendor_xr6p10_rmt_storage self:capability sys_admin;
+-- 
+2.56.1.windows.1
+

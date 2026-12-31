@@ -1,0 +1,112 @@
+Vizio XR6P10 | LineageOS 16.0 / Android 9 | ARM32 | source-only build notes
+
+Do not distribute the referenced images or APKs based on these notes. See
+REDISTRIBUTION.txt and APK-PROVENANCE.txt. No device operations are required.
+The installed baseline combines touch-boost-4bace50/boot.img with the later
+audio-9353c97/system.img, NOT the original touch-boost system or the experimental
+high-fidelity pair. See ARTIFACTS.txt. Android 16 is a separate feasibility effort.
+
+1. Use a clean, separate, case-sensitive Linux workspace. The observed build used
+   Ubuntu 22.04 x86-64 under WSL2 on ext4. Use Git, Git LFS, Repo and Python 3 for
+   source management. Pie needs the tree's JDK, legacy Python 2 tooling, multilib
+   and 32-bit zlib/ncurses support, make, flex, bison, gperf, lz4, lzop, xsltproc,
+   schedtool and dtc. Also supply Rust/Cargo, Python 3, and GCC 4.8 arm-eabi- for
+   the kernel. Do not share output with Omni/TWRP or an ARM64 tree.
+
+   From an empty Android source root, set BUILD_META to the absolute directory
+   containing this file. The resolved Repo manifest is the actual upstream source
+   snapshot (709 pinned projects, 418 AOSP and 291 LineageOS). It was normalized
+   to use absolute HTTPS fetch URLs and omit an unused private remote. Root
+   manifest: https://github.com/LineageOS/android at
+   0f7ff07226e8cacdaacda59f6bedadf497e85afa, lineage-16.0 / android-9.0.0_r46.
+
+   repo init --standalone-manifest -u "file://$BUILD_META/lineage-16.0-resolved.xml" --no-clone-bundle --git-lfs
+   repo sync -c -j4 --fail-fast
+
+   Pins are not a mirror or a guarantee that all old objects remain downloadable.
+   This manifest excludes local board, kernel, vendor extraction and app changes.
+   Local development commit IDs below identify inputs, not public download URLs.
+   Obtain the companion reviewed source exports before attempting the build.
+
+2. Stage the companion Pie device patch series at device/vizio/XR6P10, including
+   the final working-tree delta with the interaction power HAL and narrow
+   boostpulse SELinux labels. Device base: deadman96385/android_device_vizio_XR6P10
+   9735ec4bc22907347f4a9951ba5f833dd1a1563a, historical device tip
+   a3cf1b1ed95bfd30a0133ca9530426515bd084f1. Do not publish its stock kernel.
+   The board's Settings patch is applied inside Settings, not in the device tree.
+   Apply each change exactly once; check the result blobs below if already present.
+
+   D=device/vizio/XR6P10
+   git -C "$D" apply "$BUILD_META/device-root-default.patch"
+   git -C packages/apps/Settings apply "$PWD/$D/patches/settings-optional-hotspot.patch"
+   git -C packages/apps/Trebuchet apply "$BUILD_META/trebuchet-shelf-cache.patch"
+
+   Expected Git blobs (LF line endings):
+   eba68b68d57159a7beaf6958bbe1bec4b7c5c796  device.mk
+   0947f87e64de9a2ed66a53a3d77ed861ebc0f759  power/power.c
+   ef85374615444c8c91938ef4987ececac9cda701  power/sepolicy/genfs_contexts
+   a41f4d60799e01c5f16c9095bf270036e04de127  power/sepolicy/hal_power_default.te
+   The board export may also contain post-build comment/documentation edits.
+   AUDIO_USE_LL_AS_PRIMARY_OUTPUT must remain true. The installed build did NOT
+   apply the later 24-bit CAF patch. Use clean hardware/qcom/audio-caf/msm8916 at
+   76c5140cf627c5a858fe684c96b77a41d0ef044c.
+
+3. Use kernel-port and vendor-port from the PRIMARY-ONLY snapshot
+   9353c970753be244d8093abce15af746053a983a. Do not substitute a later HEAD.
+   Kernel patches 1-13 through 6d88c3417327088e2ec61bc3c1148a8918dbe672
+   include the headphone and speaker changes. No optional charge-limit patch.
+   Set PORTS to their absolute parent outside the Android tree, STOCK_KERNEL
+   to a locally authorized stock kernel payload with the two device trees,
+   STOCK_SYSTEM to the matching raw ext4 system, KOUT to a fresh external output
+   directory and CROSS to the absolute toolchain prefix ending in arm-eabi-.
+   The helper checks out and applies patches in a dedicated clean kernel clone.
+
+   unset CHARGE_LIMIT TARGET_KERNEL_CONFIG USE_CCACHE
+   git clone -b lineage-16.0 https://github.com/LineageOS/android_kernel_cyanogen_msm8916.git kernel/vizio/XR6P10
+   git -C kernel/vizio/XR6P10 rev-parse --verify 7ac9a15c55f441060e83a3b0b6a9b4573cefeea7^{commit}
+   JOBS=4 bash "$PORTS/kernel-port/build.sh" kernel/vizio/XR6P10 "$STOCK_KERNEL" "$KOUT" "$CROSS"
+   cargo run --release --manifest-path "$PORTS/kernel-port/packager/Cargo.toml" -- pack "$STOCK_KERNEL" "$KOUT/arch/arm/boot/zImage" "$D/zImage-dtb"
+   cargo run --release --manifest-path "$PORTS/kernel-port/packager/Cargo.toml" -- verify "$D/zImage-dtb"
+   cargo run --release --manifest-path "$PORTS/vendor-port/extractor/Cargo.toml" -- "$STOCK_SYSTEM" vendor/vizio/XR6P10
+
+   The extractor requires an empty destination and checks 82 inputs. These seven
+   features select 78 stock files. Do not replace the generated makefile with
+   the bare template. Keep extracted files private. CAF uses kernel headers from
+   the patched tree, but boot uses the prebuilt zImage-dtb. This is a source
+   reconstruction recipe; the historical incremental build reused its existing
+   CAF header tree and separately prepared kernel. Byte identity is not promised.
+
+4. Set product flags before lunch and retain them for every target:
+
+   export OUT_DIR=out-xr6p10-primary
+   export XR6P10_VENDOR_FEATURES='gpu wlan sensors audio bluetooth video battery'
+   export XR6P10_TAP_TO_WAKE=true XR6P10_TMD27713=true XR6P10_VIBRATOR=true WITH_SU=true
+   source build/envsetup.sh
+   lunch lineage_XR6P10-userdebug
+   m -j4 bootimage systemimage
+   # Optional app targets only:
+   m -j4 Settings TrebuchetQuickStep
+
+   The requested targets are not recovery images. Pie may generate recovery
+   intermediates for build metadata. Do not use those in place of TWRP.
+   WITH_SU was enabled with persist.sys.root_access=0 by default. Debug builds
+   and public test keys are not suitable for a secure production release.
+
+5. Historical image details and checks
+   The prior 4bace505f92769c013409b335c7016aed4810ac3 build supplied the
+   installed boot image. 9353c970 changed the primary audio policy. During the
+   system-only build, Pie regenerated time-dependent properties. For the recorded
+   system artifact a separate copy of the built system tree retained build.prop
+   and vendor/build.prop from 4bace505 and was repacked with the tree's
+   build/make/tools/releasetools/build_image.py and generated system_image_info.txt.
+   A full extracted file comparison found only the primary audio XML changed.
+   Do not copy historical security/identity properties into an unrelated build.
+
+   Check the packed kernel, both appended DTBs, monolithic policy, matching
+   fingerprints and 32 MiB boot budget. Use simg2img into a NEW regular file;
+   run e2fsck -fn and verify the 2684354560-byte expanded system, not just the
+   sparse file. Its primary policy must have one 48 kHz FAST|PRIMARY output;
+   Speaker, Wired Headset and Wired Headphones each use only primary output.
+   No active deep_buffer port. No recovery installer. No voltage cap.
+   Reported device evidence: local WAV and brief YouTube audio; sustained
+   YouTube playback is not confirmed. No ARM64 or release-security claim.

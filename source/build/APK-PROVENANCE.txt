@@ -1,0 +1,50 @@
+Standalone APK provenance | LineageOS 16.0 Android 9 userdebug
+
+These two local build outputs contain classes.dex. They are privileged ROM
+components, not portable apps. Neither binary, signing keys nor certificate
+files are supplied. Both signatures verified with apksigner (APK v2) and
+both APKs passed zipalign -c 4. Both have versionCode 28, versionName 9,
+minSdkVersion 28 and targetSdkVersion 28. Paths are relative to lineage16/.
+
+Settings
+  Path: gpu/settings-hotspot/Settings.apk (12553848 bytes)
+  Package: com.android.settings; build target: Settings
+  Installed path: /system/priv-app/Settings/Settings.apk
+  APK SHA-256: 62b38b7a781845d412484666712a49ba2071af2286bcec444d313e070e1a1edc
+  Public Pie platform test certificate SHA-256:
+  c8a2e9bccf597c2fb6dc66bee293fc13f2fc47ec77bc6b2b0d52c11f51192ab8
+  https://github.com/LineageOS/android_packages_apps_Settings/tree/4ea4fd761402587c4da2273652552368c8f0a0d7
+  Change: guard WifiManager before reading hotspot status in
+  src/com/android/settings/dashboard/conditional/HotspotCondition.java
+  (2015 The Android Open Source Project, Apache-2.0).
+  Device source patch: patches/settings-optional-hotspot.patch
+  Patch SHA-256: 610271f3a2713d4210fed37788c0c0bd66f171e3633ffe7e4bd1d4a2a061e05c
+  Result Git blob: 0b2b4496fcb4614a5bda7798691ca8518ae54fb8
+  Check Android.mk dependencies including SettingsLib, setup wizard, Android
+  support and lifecycle libraries, Guava, jsr305 and Lineage internal classes.
+
+Trebuchet QuickStep
+  Path: launcher-scrim/TrebuchetQuickStep.apk (4432420 bytes)
+  Package: com.android.launcher3; build target: TrebuchetQuickStep
+  Installed path: /system/priv-app/TrebuchetQuickStep/TrebuchetQuickStep.apk
+  APK SHA-256: 65d378ccd92fb986371e90e722223a497ca8cfd51e0f8781beb5fffcefa14fd4
+  Public Pie default test certificate SHA-256 (NOT the Settings platform key):
+  a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc
+  https://github.com/LineageOS/android_packages_apps_Trebuchet/tree/02e99b157f05f8fbabb9c2457e387842ccad0bed
+  Change: mark the shelf scrim path valid after Path.op so later frames reuse it.
+  quickstep/src/com/android/quickstep/views/ShelfScrimView.java
+  (2018 The Android Open Source Project, Apache-2.0).
+  Sanitized patch: trebuchet-shelf-cache.patch. Result Git blob:
+  490bf094236ae59cf8776bd2885de5ea50120754
+  Launcher3QuickStepLib statically links prebuilt JARs in addition to common
+  launcher dependencies. Neither JAR was found to carry an embedded license
+  or notice entry by filename. Review provenance and redistribution separately:
+  3a9b11baf82932147605d48129ea0dbd3a20a7f945d3cf09037c3bf4a0c35134  libs/libGoogleFeed.jar
+  116a314d3d18e9d97dc4472301b97b3460f39d56194bcf83a466a8b5c79da247  quickstep/libs/sysui_shared.jar
+
+Both source projects contain MODULE_LICENSE_APACHE2 and NOTICE. Their two
+generated app-specific NOTICE_FILES entries and both upstream NOTICE files
+are identical. APK-NOTICE.txt is one unmodified copy (SHA-256
+38751245389e1e23f73e6f5384b5cbe7fa972cc4410c5adc9c04b082a0b9561a).
+It is not a complete license inventory of all linked libraries or resources.
+The prebuilt JARs and APKs are not cleared for redistribution by this export.

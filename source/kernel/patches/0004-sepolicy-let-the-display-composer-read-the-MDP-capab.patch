@@ -1,0 +1,27 @@
+From fd51521f78ca7a2b3c69b98fa7ee6fd2a37ec7cf Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:12:32 -0800
+Subject: [PATCH 04/37] sepolicy: let the display composer read the MDP
+ capabilities link
+
+fb0/mdp is a symlink labelled vendor_xr6p10_sysfs_graphics. SurfaceFlinger had dir and file access but not lnk_file, so the composer could not read mdp/caps, counted zero overlay pipes and left the boot logo on the panel.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/sepolicy/gpu/surfaceflinger.te | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/vendor-port/sepolicy/gpu/surfaceflinger.te b/vendor-port/sepolicy/gpu/surfaceflinger.te
+index 3bda2a55ab01d96d7373201749a0eecbe7d11630..5f8eafd5492775460cc9194120408e2733ce137a 100644
+--- a/vendor-port/sepolicy/gpu/surfaceflinger.te
++++ b/vendor-port/sepolicy/gpu/surfaceflinger.te
+@@ -3,3 +3,6 @@ allow surfaceflinger vendor_xr6p10_qdisplay_service:service_manager { add find }
+ allow surfaceflinger self:netlink_kobject_uevent_socket create_socket_perms_no_ioctl;
+ allow surfaceflinger vendor_xr6p10_sysfs_graphics:dir r_dir_perms;
+ allow surfaceflinger vendor_xr6p10_sysfs_graphics:file rw_file_perms;
++# fb0/mdp is a symlink to the MDP device. Without this the composer cannot read
++# mdp/caps, counts zero overlay pipes and never replaces the boot logo.
++allow surfaceflinger vendor_xr6p10_sysfs_graphics:lnk_file r_file_perms;
+-- 
+2.56.1.windows.1
+

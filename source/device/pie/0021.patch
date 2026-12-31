@@ -1,0 +1,69 @@
+From a3cf1b1ed95bfd30a0133ca9530426515bd084f1 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:34:36 -0800
+Subject: [PATCH 21/21] XR6P10: include the stock gauge in the combined build
+ instructions
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 22 +++++++++++++++++-----
+ 1 file changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/README.md b/README.md
+index 20eecf9cf39737d3669fe883e5f3149b94423687..ddad2e4214db28364305504d408ac36f21d2ee4c 100644
+--- a/README.md
++++ b/README.md
+@@ -104,13 +104,15 @@ recovery still use the same prebuilt. `thermal`, `battery` and `wlan` do
+ not require that source. The generated tree supplies `ueventd.qcom.rc`.
+ These switches are not hardware validation.
+ 
+-For the combined build, use `vendor-port` revision `e7d18a6` or later and
+-the matching kernel with the MPU6500, FT5x06, SKUK and TMD27713 patches.
++For the combined build, use the `vendor-port` and `kernel-port` inputs
++from revision `8984836` or later, including the gauge fallback, MPU6500
++scale and audio startup fixes. Leave `CHARGE_LIMIT` unset when building
++the kernel for gauge validation.
+ Set these variables before `lunch` instead of the GPU/WLAN example:
+ 
+ ```sh
+ export OUT_DIR=out-xr6p10-combined
+-export XR6P10_VENDOR_FEATURES='gpu wlan sensors audio bluetooth video'
++export XR6P10_VENDOR_FEATURES='gpu wlan sensors audio bluetooth video battery'
+ export XR6P10_TAP_TO_WAKE=true
+ export XR6P10_TMD27713=true
+ export XR6P10_VIBRATOR=true
+@@ -118,6 +120,14 @@ export XR6P10_VIBRATOR=true
+ 
+ Unset all five variables when switching back to the default product.
+ 
++The `battery` feature starts `vm_bms` in the core class and lets it update
++`bms/current_now` and `bms/voltage_ocv` after dropping privileges. Confirm
++that the service stays running and compare the `battery` and `bms`
++capacities with `dumpsys battery` well beyond the 60-second gauge timeout.
++An initial successful probe is not enough: without the daemon the earlier
++kernel went from 86% to 0% on USB power. Keep external power connected
++while investigating a zero reading; Pie can shut down when unplugged.
++
+ For `gpu wlan`, verify that the ramdisk retains the graphics policy and
+ has exactly the ION, KGSL, `wcnss_ctrl` and `wcnss_wlan` device rules in
+ `/ueventd.qcom.rc`. Keep CPU startup in `/vendor/etc/init/xr6p10-cpu.rc`
+@@ -146,8 +156,8 @@ decoder. Verify actual decoder selection and playback at 1080p30; no
+ hardware encoder, HEVC or secure playback is advertised here.
+ 
+ `XR6P10_VIBRATOR=true` selects Pie's 1.0 service and `vibrator.default`
+-for the QPNP timed-output node. Confirm a physical motor responds before
+-assuming that driver registration means haptics work.
++for the QPNP timed-output node. Vibration, Wi-Fi, Bluetooth LDAC playback
++and double-tap wake were confirmed on the first combined build.
+ 
+ ### Speakers and wired headphones
+ 
+@@ -155,6 +165,8 @@ Add `audio` to `XR6P10_VENDOR_FEATURES` (for example, `gpu wlan sensors audio`).
+ Use the vendor tree with the early-boot DSP loader and the kernel with
+ Vizio's `Speaker HP Switch` mixer control. Both P-series DTBs select the
+ `modem` firmware image for audio, even on this Wi-Fi-only tablet.
++Check that `rmt_storage` stays running with the `wakelock` group. Without
++it the modem watchdog reset during startup and the audio HAL missed card 0.
+ 
+ Pie uses the 2.0 audio and effects factories with `audio.primary.msm8916`,
+ the stock SKUK mixer and MTP calibration. An initial 4.0 lookup failure

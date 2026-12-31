@@ -1,0 +1,192 @@
+XR6P10 | Android 16 / LineageOS 23.2 | PM8916 health interface
+
+Decision: keep Android's AIDL IHealth/default service and expose standard Linux
+power_supply data. The gauge owns the pack estimate; the charger owns input,
+termination and safety. Android must not control the protection loop. First
+validate read-only telemetry with the charger driver disabled. No value below
+authorizes programming the PMIC or changing stock charge limits.
+
+1. Contract for a battery-powered tablet
+
+Expose one system Battery (pm8916-bms-vm), not two competing Battery devices,
+and one USB supply (pm8916-lbc-chgr or an equivalent single input provider).
+Use /sys/class/power_supply/<name>/; names need not literally be "battery"
+and "usb". Type, readable attributes and scope drive discovery. Do not set
+scope=Device on the system battery. Have the supply and attributes ready
+before the Health service initializes, including in charger mode. Check the
+real sysfs paths under enforcing SELinux, not only reads by a root shell.
+
+Battery attribute       Linux unit/value       Android HealthInfo
+----------------------  ---------------------  ------------------------------
+type                    Battery                discovered system battery
+present                 0 or 1                 batteryPresent
+capacity                integer 0..100 %       batteryLevel
+temp                    signed 0.1 deg C       batteryTemperatureTenthsCelsius
+voltage_now             uV                     batteryVoltageMillivolts = uV/1000
+status                  Linux status string    batteryStatus
+health                  Linux health string    batteryHealth
+charge_counter          remaining uAh          batteryChargeCounterUah
+charge_full             learned full uAh       batteryFullChargeUah
+charge_full_design      rated uAh              batteryFullChargeDesignCapacityUah
+technology              verified chemistry     batteryTechnology
+current_now/current_avg signed uA              batteryCurrent[Average]Microamps
+USB type / online       USB / 0 or 1           chargerUsbOnline
+USB current_max         source limit uA        maxChargingCurrentMicroamps
+USB voltage_max         source limit uV        maxChargingVoltageMicrovolts
+
+Required for normal operation here: presence, capacity, pack temperature,
+terminal voltage, truthful status/health and USB online. A valid charge
+estimate in uAh is also a release gate. Optional fields must remain absent
+if unsupported, not successful reads of hard-coded numbers. A supply change
+must notify power_supply_changed() for the affected supplies, including USB
+attach/detach, charging transitions, faults, reinsert and resume. Sample once
+into a consistent cache, not once per sysfs attribute. Avoid wakeups when the
+published values have not changed. Preserve low-voltage and thermal events.
+
+Stable connected-state matrix (pack present):
+  No external input                    online=0   Discharging
+  Valid input, confirmed charging      online=1   Charging
+  Valid input, held, inhibited/fault   online=1   Not charging + real health
+  Valid input, confirmed end of charge online=1   Full
+Physical presence is independent of VBUS. Do not use "Charging" for merely
+plugged in, "Full" for a voltage spike, or "Discharging" while externally
+powered but inhibited. Host-sourced VBUS is not an incoming charger. Use
+Good, Cold, Overheat, Over voltage, Dead or Unspecified failure only with
+evidence. Android maps Warm/Cool to GOOD; derating must remain in hardware
+or kernel. Report no battery only on confirmed absence, not a read failure.
+
+2. Source of each reading
+
+* Presence and status: downstream qpnp-linear-charger.c:90-98,1234-1308
+  reads BAT_IF PRES_STATUS bit 7 and TEMP_STATUS, plus charger activity.
+  pm8916.dtsi:73-100 declares bat_pres, temp_ok, fast_chg, chg_done, chg_fail,
+  vbat_det and usb_vbus IRQs. Reconcile initial state and reread on events,
+  including resume; never rely on receiving a fresh edge after boot.
+  Upstream pm8916_bms_vm.c:67-85 currently infers status from supplier
+  presence and health only from voltage. This cannot distinguish EOC,
+  inhibition, pack removal or temperature faults. Link the supplies through
+  the power_supply graph and propagate actual PMIC state to the Battery.
+
+* Temperature: stock vadc@3100 channel 0x30 = LR_MUX1_BAT_THERM,
+  ratiometric, downstream scale-function 6 = SCALE_QRD_BATT_THERM.
+  Downstream qpnp-adc-common.c:1188-1207 maps calibrated voltage to tenths C
+  with adcmap_qrd_btm_threshold. Validate against a reference pack sensor.
+  PMIC die (0x08), TSENS, XO and the generic 100k curve are not substitutes.
+  pm8916.dtsi:119-150 and the hardware probe omit channel 0x30. The 6.12 VADC
+  declares it RAW-only, so adding the node alone will NOT supply temperature.
+  Use the VADC calibration/reference channels and validated board conversion.
+  The new binding uses qcom,ratiometric and actual settle time in us (old
+  0xb index denotes 2 ms, not 11 us). If IIO exports milli-C, convert once:
+  25600 mC -> 256 -> 25.6 C. Check reference excitation and open/short/out-of-
+  range detection. Do not interpret sensor error as 0 C or 25 C.
+
+* Voltage: VM-BMS FIFO voltage_now is in uV. Example 4119000 -> 4119 mV.
+  VADC 0x06 VBAT_SNS is also RAW-only in this kernel, and not VSYS (0x07).
+  Only use calibrated VBAT as an independent check. Boot/resume voltage_ocv
+  is a resting sample, valid through 180 s since last refresh in this driver.
+  Do not treat loaded FIFO voltage as OCV. Check the return from the resume
+  bulk read before updating last_ocv or its timestamp (pm8916_bms_vm.c:264-268);
+  restore normal acquisition and report stale state on error.
+
+* Capacity: VM-BMS is voltage-only, not a coulomb counter. Identify the pack
+  using the validated ratiometric ID path (0x31), then seed a gauge from
+  qualified resting OCV and temperature. Use the matching OCV/temperature
+  profile, usable cutoff and load/relaxation behavior, not linear voltage
+  percent. Track a bounded, filtered estimate through active use and OCV
+  expiry; reconcile after relaxed samples, resume and verified EOC. Never
+  mark permanent 100% on USB, freeze indefinitely, or hide a real critical
+  condition. Reset history on replacement. The 6.12 power_supply_batinfo_ocv2cap
+  helper expects uV and table temperatures in whole deg C; it selects the
+  nearest temperature table, not interpolation across temperatures. Check
+  discontinuities. Validate estimates against measured discharge traces.
+
+* Remaining charge and current: a validated model may supply remaining uAh
+  using its internal high-resolution state and effective full capacity; label
+  this an estimate, not hardware coulomb counting. Do not derive it from
+  rounded display percent alone or publish a fake positive floor. Do not map
+  charge_full_design to charge_full or charge_counter. No trustworthy signed
+  pack current is established by VM-BMS or LBC setpoints. Leave current_now
+  and current_avg absent unless measured: charging positive, discharge
+  negative, Not charging nonpositive, Full may vary. USB current_max is NOT
+  constant_charge_current or pack current. Do not copy cell voltage to USB.
+
+3. Stock evidence and charger gates
+
+Stock DTBs 48 and 49: battery-data, qcom,charger, qcom,vmbms, vadc@3100
+and vadc@3400 subtrees are byte-identical in the archived DTS exports.
+Differences are between fields WITHIN each tree, not between variants:
+  Profile mtp_2740mah    max 4170000 uV, cutoff 3500000 uV, ID 10 kohm
+  VM-BMS node defaults   max 4200000 uV, cutoff 3400000 uV
+  Charger DT             vddmax 4170 mV; vddsafe 4380 mV is NOT a target
+  Nominal FCC 2740 mAh; FCC table at 25 C is 2400 mAh. Verify the actual
+  pack and effective capacity before deciding which values to expose.
+Downstream drivers/of/of_batterydata.c:268-278 reads the profile. On valid
+selection qpnp-vm-bms.c:3485-3525,3553-3559 overrides both VM-BMS defaults
+with profile values. This is source behavior, not proof of runtime selection.
+The OCV LUT has 31 rows x 5 temperatures (-20,0,25,40,60 C), all descending
+in mV per column; its lowest entry is not the usable system cutoff. The DT
+68 kohm / 1.8 V properties also feed battery-ID selection; they do not alone
+establish a valid thermistor curve. Pie 50% or 25 C cannot be a calibration
+standard: downstream qpnp-linear-charger.c:1326-1378 includes such defaults.
+
+Do not enable the stock 6.12 LBC driver just to obtain online. Its probe
+writes safety settings, disables charger timeout and enables charging.
+pm8916_lbc.c:83-119,197-238,305-354 also needs error propagation on invalid
+charger/DT, validation of current before quantization, and verified limits,
+timer, temperature inhibition, fault handling and termination across suspend.
+The existing pm8916_usbin and LBC request the same non-shared usb_vbus IRQ
+(PMIC 0x13, line 1). Use a single owner and preserve USB controller/PHY
+extcon notifications. Check USB enumeration, unplug and wake on any change.
+No charge control until independently validated protection is operational.
+
+4. Android failure modes and acceptance
+
+* BatteryMonitor discovers paths at init. Missing present can be inferred
+  true just from Battery type. Missing/unreadable numeric paths can yield 0,
+  including after -ENODATA. No Battery at discovery disables periodic checks.
+  Delay normal Android startup until valid initial telemetry. On transient
+  errors use an age-bounded last valid sample with explicit fault reporting.
+  If faults persist, enter a safe fault state, inhibit unsafe charging and
+  use a fault-aware Health implementation if necessary. Do not ship the
+  default reader if it can silently present errors as a valid empty pack.
+* Leave capacity_level absent until implemented correctly (UNSUPPORTED).
+  With the default shutdownIfNoPower=true, present + level <=0 + status not
+  Charging then requests shutdown. If capacity_level IS provided it takes
+  precedence: Critical requests shutdown even on USB, Unknown is NOT the
+  same as Unsupported, Full iff 100%. Do not use Unknown to suppress shutdown.
+  Framework overtemperature shutdown defaults to >680 tenths C, not a
+  charging safety limit. Verify resource overlays; retain all protections.
+* VTS permits unsupported individual optional getters, but a successful
+  getHealthInfo() with batteryPresent=true requires batteryChargeCounterUah
+  >0 and status != UNKNOWN. Do not fake values to pass. Unsupported current
+  may be zero in the aggregate; absent standalone getters return
+  EX_UNSUPPORTED_OPERATION. Unknown design capacity = 0; unsupported time
+  to full = -1. Keep callbacks and direct getters consistent.
+* Offline cases: cold start with/without cable, no valid first reading,
+  transient and stale ADC error, 181 s awake, failed OCV read at resume,
+  pack absent/reinserted, loaded voltage sag/recovery, genuine low battery,
+  charge hold/full/unplug, thermistor fault and overtemperature. Inject
+  fault cases in tests, not by heating or overdischarging the tablet.
+* Once hardware testing is approved, compare sysfs, IHealth/default,
+  dumpsys battery and charger UI under matched conditions. Verify coherent
+  events and reference measurements, no unexpected shutdown or wake storm,
+  and pass VtsHalHealthTargetTest. Confirm low idle drain and suspend/wake
+  alongside normal charge management. No runtime compliance is claimed.
+
+References (LineageOS lineage-23.2; paths relative to each repo)
+  android_hardware_interfaces 82c9b52a80f1a7bd9cd6797d52d586334bfa6a0d
+    health/aidl/android/hardware/health/{HealthInfo,IHealth,BatteryCapacityLevel}.aidl
+    health/aidl/default/Health.cpp:65-125,190-220
+    health/aidl/vts/functional/VtsHalHealthTargetTest.cpp:396-456,524-650
+    health/utils/libhealthtest/include/health-test/TestUtils.h:16-61,111-144
+  android_system_core eb2de7321317226bbc1951382b3171fa59bb4d1d
+    healthd/BatteryMonitor.cpp:130-134,162-220,336-343,370-462,522-576,
+    690-745,886-1002,1078-1082; healthd/healthd_mode_charger.cpp:500,625
+  android_frameworks_base 9267ac4a5fd7a2480466c486f956b5c1698b147d
+    services/core/java/com/android/server/BatteryService.java:642-686
+    core/res/res/values/config.xml:1418-1427
+  Linux 6.12.124 c1957377cad7: drivers/power/supply/{pm8916_bms_vm,
+    pm8916_lbc,power_supply_core}.c; drivers/iio/adc/qcom-spmi-vadc.c:
+    425-435,550-552,567,612-613,716-745; arch/arm64/boot/dts/qcom/pm8916.dtsi.
+  Stock 49.dts:265-297,7443-7464,7571-7599,7650-7669,7716-7726,7797-7815.
+  Downstream references are the Pie MSM8916 port, not a verified OEM build.

@@ -1,0 +1,31 @@
+From 27800aadea87771b3f79a4c63a887662796ea20f Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:10:17 -0800
+Subject: [PATCH 15/21] XR6P10: document stock motion-triggered ambient display
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/README.md b/README.md
+index e1a609a986b49d03fff2641aaf7e975c86e7f4fd..583f168e37bdf6aec5d2d0a90691a01f495b9d98 100644
+--- a/README.md
++++ b/README.md
+@@ -141,6 +141,16 @@ wake nor ambient pickup is advertised: those require a working wake-up
+ trigger, not just a polling accelerometer. Keep the initial sleep guard
+ and do not include a vendor script that clears it after boot.
+ 
++Stock lift behavior was an **ambient display pulse**. Vizio's Android 6
++Display settings paired `doze_enabled` with `persist.sys.doze.enabled`.
++On screen-off the Qualcomm power HAL used that property to arm
++`MPU6500-accel/enable_wakeup`. The stock `PowerManagerService` sensor
++listener broadcast `com.android.systemui.doze.pulse` to SystemUI's
++`DozeService`. The configured visible interval was three seconds; both
++standard pickup and significant-motion pulses were disabled. Restoring
++this on Pie requires a working motion interrupt and a SystemUI pulse
++trigger, not a synthetic power key or continuous screen-off polling.
++
+ ## Board and storage
+ 
+ Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039

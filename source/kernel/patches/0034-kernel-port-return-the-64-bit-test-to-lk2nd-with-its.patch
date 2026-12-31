@@ -1,0 +1,199 @@
+From d8c3e09ebab03cd1606865a28ff92c669b579ecc Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:04:57 -0800
+Subject: [PATCH 34/37] kernel-port: return the 64-bit test to lk2nd with its
+ log
+
+A hard reset cleared the RAM, so the first run left no log. Restart warm, and retry the USB port until its controller is ready.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md           | 19 +++++++++++------
+ kernel-port/linux-6.12/build.sh     |  2 +-
+ kernel-port/linux-6.12/linux.patch  | 33 +++++++++++++++++------------
+ kernel-port/linux-6.12/test-init.sh | 20 ++++++++++-------
+ kernel-port/linux-6.12/test.config  |  3 +++
+ 5 files changed, 49 insertions(+), 28 deletions(-)
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index 1793b4a2d06f5d52d047cab4f87204ae8762f0ee..aa7bcd72824d477cc7e2eed8c67a63ba9170d1c1 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -2,7 +2,7 @@
+ 
+ A separate project. The Android 9 ROM does not need it. A small test kernel and the
+ `lk2nd` bootloader build from `linux-6.12/`. The kernel starts in QEMU with eight
+-cores. `lk2nd` starts on the tablet and appears on USB. The kernel has not been run there. Checked against Linux 6.12.124 and the
++cores. `lk2nd` works on the tablet. It started an earlier version of the test kernel, and Android was back 5 min 16 s later, as the test's 5-minute timer predicts. No log was kept, so that is not proof. Checked against Linux 6.12.124 and the
+ stock device tree.
+ 
+ ## Base
+@@ -57,11 +57,18 @@ not use the boot partition. The test kernel itself is only loaded into RAM.
+    root shell should appear on the PC. `/tmp/report` has the same text.
+ 5. With the report on screen, swap the USB cable for a plain OTG adapter. If the `usb-id`
+    line changes from `USB-HOST=0` to `USB-HOST=1`, the port's ID pin is on GPIO 110.
+-6. It restarts into Android by itself after 5 minutes. Save
+-   `/sys/fs/pstore/console-ramoops*`, which should hold the test's log and report even if
+-   the screen and USB port did not work. Then write TWRP back to
+-   `recovery` and compare hashes.
+-
++6. After 3 minutes it restarts into `lk2nd`. Before anything else, run
++   `fastboot oem ramoops console` and `fastboot get_staged test.log`. The next
++   `fastboot boot` clears that log. It holds the kernel's messages and the report, even if
++   the screen and USB port did not work.
++7. `fastboot reboot` starts Android. Write TWRP back to `recovery` and compare hashes.
++
++The log survives because the test asks for a warm restart (`reboot=warm`). Without that the
++PMIC does a hard reset, which cuts the power to the RAM. Stock and the Android 9 kernel
++restart that way, so their `ramoops` logs are lost too, as far as seen so far.
++
++If the tablet returns to Android instead of `lk2nd`, the kernel crashed or was reset. If it
++does neither within 5 minutes, it hung: hold the power button.
+ The test sets the eMMC read-only, does not use the charger, panel, GPU or CPU voltage
+ drivers, and leaves the USB port in device mode.
+ 
+diff --git a/kernel-port/linux-6.12/build.sh b/kernel-port/linux-6.12/build.sh
+index 0575c29a6d7225191f20ae16d46a7ccf30508531..a4242ce1e5a476754d54d58b298ac74b91cc9bee 100644
+--- a/kernel-port/linux-6.12/build.sh
++++ b/kernel-port/linux-6.12/build.sh
+@@ -36,6 +36,6 @@ cat "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/dts/qcom/apq8039-vizio
+ lk2nd/lk2nd/scripts/mkbootimg --base 0x80000000 --kernel_offset 0x80000 \
+ 	--ramdisk_offset 0x4000000 --second_offset 0xf00000 --tags_offset 0x3e00000 \
+ 	--pagesize 2048 --kernel kernel-dtb --ramdisk initrd.gz -o xr6p10-arm64-test.img \
+-	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
++	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 lk2nd.pass-ramoops=zap reboot=warm clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
+ cp lk2nd/build-lk2nd-msm8916/lk2nd.img .
+ sha256sum lk2nd.img xr6p10-arm64-test.img
+diff --git a/kernel-port/linux-6.12/linux.patch b/kernel-port/linux-6.12/linux.patch
+index 1c697028ae242508e012430c67054661d1221277..6e3d8f058fbb16cb430e5ab78697b4046e49f107 100644
+--- a/kernel-port/linux-6.12/linux.patch
++++ b/kernel-port/linux-6.12/linux.patch
+@@ -1,12 +1,12 @@
+-From 39fa927ac41640da87541ee188203e611f15fb71 Mon Sep 17 00:00:00 2001
++From c14558ec2fdbfe5051d4ba60a29ba9c8e3da81a3 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 16:46:01 -0800
+ Subject: [PATCH] arm64: dts: qcom: add Vizio XR6P10
+ 
+ ---
+  arch/arm64/boot/dts/qcom/Makefile             |   1 +
+- .../boot/dts/qcom/apq8039-vizio-xr6p10.dts    | 100 ++++++++++++++++++
+- 2 files changed, 101 insertions(+)
++ .../boot/dts/qcom/apq8039-vizio-xr6p10.dts    | 107 ++++++++++++++++++
++ 2 files changed, 108 insertions(+)
+  create mode 100644 arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+ 
+ diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+@@ -23,10 +23,10 @@ index b13c169ec..6c51626b9 100644
+  dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-ifc6640.dtb
+ diff --git a/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+ new file mode 100644
+-index 000000000..b22798c31
++index 000000000..304258a83
+ --- /dev/null
+ +++ b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
+-@@ -0,0 +1,100 @@
++@@ -0,0 +1,107 @@
+ +// SPDX-License-Identifier: GPL-2.0-only
+ +
+ +/dts-v1/;
+@@ -52,14 +52,6 @@ index 000000000..b22798c31
+ +			reg = <0x0 0x86800000 0x0 0x5c00000>;
+ +			no-map;
+ +		};
+-+
+-+		ramoops@9fe00000 {
+-+			compatible = "ramoops";
+-+			reg = <0x0 0x9fe00000 0x0 0x200000>;
+-+			console-size = <0x100000>;
+-+			record-size = <0x20000>;
+-+			pmsg-size = <0x20000>;
+-+		};
+ +	};
+ +
+ +	gpio-keys {
+@@ -89,6 +81,21 @@ index 000000000..b22798c31
+ +	};
+ +};
+ +
+++&soc {
+++	/* The bootloader starts the recovery partition, where lk2nd is, on this value */
+++	sram@8600000 {
+++		compatible = "qcom,msm8916-imem", "syscon", "simple-mfd";
+++		reg = <0x08600000 0x1000>;
+++
+++		reboot-mode {
+++			compatible = "syscon-reboot-mode";
+++			offset = <0x65c>;
+++			mode-normal = <0x77665502>;
+++			mode-android = <0x0>;
+++		};
+++	};
+++};
+++
+ +&pm8916_resin {
+ +	linux,code = <KEY_VOLUMEDOWN>;
+ +	status = "okay";
+diff --git a/kernel-port/linux-6.12/test-init.sh b/kernel-port/linux-6.12/test-init.sh
+index 139c306f0e29bcc398d1f213628686c584bc8d42..dc557fe0d9c0926007c5801c328c02d8ca366b3f 100644
+--- a/kernel-port/linux-6.12/test-init.sh
++++ b/kernel-port/linux-6.12/test-init.sh
+@@ -1,11 +1,11 @@
+ #!/bin/busybox sh
+-# XR6P10 64-bit test. Runs from RAM, never writes the eMMC, reboots by itself.
++# XR6P10 64-bit test. Runs from RAM, never writes the eMMC, restarts by itself.
+ /bin/busybox --install -s /bin
+ export PATH=/bin
+ mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
+-mount -t configfs none /sys/kernel/config
+-# The log, with the report below, stays in RAM. After the reboot Android has it in
+-# /sys/fs/pstore/console-ramoops.
++mount -t configfs none /sys/kernel/config; mount -t debugfs none /sys/kernel/debug
++# The log, with the report below, stays in RAM over the warm restart back to lk2nd:
++# fastboot oem ramoops console
+ dmesg -n 7; echo on >/proc/sys/kernel/printk_devkmsg
+ for d in /dev/mmcblk*; do [ -b $d ] && blockdev --setro $d; done
+ 
+@@ -17,7 +17,10 @@ echo 0xEF > $G/bDeviceClass; echo 2 > $G/bDeviceSubClass; echo 1 > $G/bDevicePro
+ echo Vizio > $G/strings/0x409/manufacturer; echo "XR6P10 64-bit test" > $G/strings/0x409/product
+ echo xr6p10test > $G/strings/0x409/serialnumber
+ ln -s $G/functions/acm.usb0 $G/configs/c.1/
+-echo "$(ls /sys/class/udc | head -1)" > $G/UDC 2>/tmp/udc
++# The controller appears only after the PMIC's regulators do
++( until [ -s $G/UDC ] && [ -n "$(cat $G/UDC)" ]; do
++    for u in /sys/class/udc/*; do [ -e $u ] && echo ${u##*/} >$G/UDC; done; sleep 1
++  done 2>/tmp/udc; echo "usb ready after $(cut -d. -f1 /proc/uptime) s" >/tmp/udc ) &
+ 
+ report() {
+   echo "=== XR6P10 64-BIT TEST ==="
+@@ -28,12 +31,13 @@ report() {
+   for t in /sys/class/thermal/thermal_zone*; do echo "$(cat $t/type)=$(($(cat $t/temp 2>/dev/null || echo 0)/1000))C"; done | tr '\n' ' '; echo
+   echo "USB     $(cat /sys/class/udc/*/state 2>/dev/null) $(cat /tmp/udc)"
+   for e in /sys/class/extcon/extcon*; do echo "$(cat $e/name): $(cat $e/state | tr '\n' ' ')"; done
+-  echo "Uptime  $(cut -d. -f1 /proc/uptime) s, reboots at 300 s (touch /tmp/stay to keep)"
++  echo "Uptime  $(cut -d. -f1 /proc/uptime) s, returns to lk2nd at 180 s (touch /tmp/stay to keep)"
+ }
+ ( while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done ) &
+ ( n=0; while :; do printf '\033[2J\033[H' >/dev/tty1; report >/dev/tty1 2>&1; report >/tmp/report 2>&1
+   [ $((n % 20)) = 2 ] && report 2>&1 | while read -r l; do echo "<4>$l" >/dev/kmsg; done
+   n=$((n+1)); sleep 3; done ) &
+-sleep 300
++sleep 180
+ while [ -e /tmp/stay ]; do sleep 10; done
+-reboot -f
++{ echo "=== deferred"; cat /sys/kernel/debug/devices_deferred; echo "=== end of test"; } 2>&1 | while read -r l; do echo "<4>$l" >/dev/kmsg; done
++sync; reboot -f
+diff --git a/kernel-port/linux-6.12/test.config b/kernel-port/linux-6.12/test.config
+index 3deb0d5b9ba08ddb5cf542c0726c8f3163e4acd9..b9c10a789dbd1ec17c802b9f89b338d12b34d260 100644
+--- a/kernel-port/linux-6.12/test.config
++++ b/kernel-port/linux-6.12/test.config
+@@ -72,3 +72,6 @@ CONFIG_DEBUG_INFO_NONE=y
+ CONFIG_DEBUG_INFO_BTF=n
+ CONFIG_ARM64_VA_BITS_39=y
+ CONFIG_CRYPTO_DEV_QCE=n
++CONFIG_SYSCON_REBOOT_MODE=y
++CONFIG_MFD_SYSCON=y
++CONFIG_DEBUG_FS=y
+-- 
+2.56.1.windows.1
+

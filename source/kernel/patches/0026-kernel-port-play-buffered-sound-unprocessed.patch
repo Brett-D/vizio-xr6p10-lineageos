@@ -1,0 +1,161 @@
+From 00af8446955935c75eea37f3fc24ffa339343497 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:26:44 -0800
+Subject: [PATCH 26/37] kernel-port: play buffered sound unprocessed
+
+The tablet's calibration gives buffered playback an effects stage that the DSP rejects for this speaker, so it was silent. Renumber the charge limit patch.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |   5 +-
+ ...p6v2-play-buffered-sound-unprocessed.patch | 109 ++++++++++++++++++
+ ...-charger-add-a-charge-voltage-limit.patch} |   0
+ 3 files changed, 113 insertions(+), 1 deletion(-)
+ create mode 100644 kernel-port/patches/0014-ASoC-qdsp6v2-play-buffered-sound-unprocessed.patch
+ rename kernel-port/patches/later/{0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch => 0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch} (100%)
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 352996219fff2e6ae4a2414128563d74995539f1..9f58f3ed607a5c75d2fa49baaf1cffca55300e8d 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -7,7 +7,7 @@ kernel with the tablet's own configuration and device trees.
+ 
+ Android 9 boots on the tablet with patches 1-11. Wi-Fi, Bluetooth audio, speakers,
+ a headset and its microphone, vibration, rotation, the light sensor, the battery
+-level and double-tap wake work. Patches 12 and 13 and running unplugged are not confirmed
++level and double-tap wake work. Patches 12-14 and running unplugged are not confirmed
+ yet. The charge limit in `patches/later` has not been run and is not built by default.
+ 
+ | | |
+@@ -69,6 +69,9 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+     line-out, which Android cannot play to on this tablet, so it used the speakers.
+ 13. Audio: turn the speaker amplifier on after the codec's outputs and off before
+     them, so that starting and stopping sound does not pop.
++14. Audio: send buffered playback to the DSP unprocessed. The tablet's calibration
++    gives that stream an effects stage without settings for its speaker or
++    headphones, and it played silence. The vendor port's 24-bit output needs this.
+ 
+ ## Charge limit
+ 
+diff --git a/kernel-port/patches/0014-ASoC-qdsp6v2-play-buffered-sound-unprocessed.patch b/kernel-port/patches/0014-ASoC-qdsp6v2-play-buffered-sound-unprocessed.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8bc4e1c27011bc04df71feadf296db9c5cedde1
+--- /dev/null
++++ b/kernel-port/patches/0014-ASoC-qdsp6v2-play-buffered-sound-unprocessed.patch
+@@ -0,0 +1,109 @@
++From 6a64e4fbb76fb8472694e5bc16d1535217994aae Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 16:22:10 -0800
++Subject: [PATCH 14/14] ASoC: qdsp6v2: play buffered sound unprocessed
++
++The XR6P10's calibration assigns buffered playback an effects topology that has
++no settings for its speaker or headphones. The DSP rejects the calibration that
++is sent, and the stream is silent. Use the DSP's empty topologies for it, as the
++low-latency stream does.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ include/sound/q6asm-v2.h                   | 1 +
++ sound/soc/msm/qdsp6v2/msm-pcm-q6-v2.c      | 8 ++++++++
++ sound/soc/msm/qdsp6v2/msm-pcm-routing-v2.c | 5 +++++
++ sound/soc/msm/qdsp6v2/q6adm.c              | 5 +++++
++ sound/soc/msm/qdsp6v2/q6asm.c              | 6 +++++-
++ 5 files changed, 24 insertions(+), 1 deletion(-)
++
++diff --git a/include/sound/q6asm-v2.h b/include/sound/q6asm-v2.h
++index 03967c01..435228d3 100644
++--- a/include/sound/q6asm-v2.h
+++++ b/include/sound/q6asm-v2.h
++@@ -193,6 +193,7 @@ struct audio_client {
++ 	wait_queue_head_t      time_wait;
++ 	wait_queue_head_t      mem_wait;
++ 	int                    perf_mode;
+++	bool			no_postproc;
++ 	int					   stream_id;
++ 	struct device *dev;
++ 	int		       topology;
++diff --git a/sound/soc/msm/qdsp6v2/msm-pcm-q6-v2.c b/sound/soc/msm/qdsp6v2/msm-pcm-q6-v2.c
++index 4e694a70..d1d9fb15 100644
++--- a/sound/soc/msm/qdsp6v2/msm-pcm-q6-v2.c
+++++ b/sound/soc/msm/qdsp6v2/msm-pcm-q6-v2.c
++@@ -310,6 +310,14 @@ static int msm_pcm_playback_prepare(struct snd_pcm_substream *substream)
++ 	prtd->audio_client->perf_mode = pdata->perf_mode;
++ 	pr_debug("%s: perf: %x\n", __func__, pdata->perf_mode);
++ 
+++	/*
+++	 * The XR6P10's calibration gives this stream an effects topology but has
+++	 * no matching settings for its speaker or headphones. The DSP rejects
+++	 * what is sent and plays silence, so send the sound unprocessed.
+++	 */
+++	prtd->audio_client->no_postproc =
+++		soc_prtd->dai_link->be_id == MSM_FRONTEND_DAI_MULTIMEDIA1;
+++
++ 	if (params_format(params) == SNDRV_PCM_FORMAT_S24_LE)
++ 		bits_per_sample = 24;
++ 
++diff --git a/sound/soc/msm/qdsp6v2/msm-pcm-routing-v2.c b/sound/soc/msm/qdsp6v2/msm-pcm-routing-v2.c
++index 7ba4f8a4..31463f61 100644
++--- a/sound/soc/msm/qdsp6v2/msm-pcm-routing-v2.c
+++++ b/sound/soc/msm/qdsp6v2/msm-pcm-routing-v2.c
++@@ -617,6 +617,11 @@ static int msm_routing_get_adm_topology(int path, int fedai_id, int session_type
++ 	if (cal_data == NULL)
++ 		goto done;
++ 
+++	/* Buffered playback is sent unprocessed, see msm_pcm_playback_prepare */
+++	if (fedai_id == MSM_FRONTEND_DAI_MULTIMEDIA1 &&
+++	    session_type == SESSION_TYPE_RX)
+++		goto done;
+++
++ 	mutex_lock(&cal_data->lock);
++ 
++ 	app_type = fe_dai_app_type_cfg[fedai_id][session_type].app_type;
++diff --git a/sound/soc/msm/qdsp6v2/q6adm.c b/sound/soc/msm/qdsp6v2/q6adm.c
++index 86aeb379..57bffa42 100644
++--- a/sound/soc/msm/qdsp6v2/q6adm.c
+++++ b/sound/soc/msm/qdsp6v2/q6adm.c
++@@ -2172,6 +2172,11 @@ int adm_matrix_map(int path, struct route_payload payload_map,
++ 				&this_adm.copp.topology[port_idx][copp_idx]) ==
++ 				ADM_CMD_COPP_OPEN_TOPOLOGY_ID_DTS_HPX_1))
++ 				continue;
+++			/* This topology has no modules to calibrate */
+++			if (path == ADM_PATH_PLAYBACK && atomic_read(
+++				&this_adm.copp.topology[port_idx][copp_idx]) ==
+++				NULL_COPP_TOPOLOGY)
+++				continue;
++ 			rtac_add_adm_device(payload_map.port_id[i],
++ 					    atomic_read(&this_adm.copp.id
++ 							[port_idx][copp_idx]),
++diff --git a/sound/soc/msm/qdsp6v2/q6asm.c b/sound/soc/msm/qdsp6v2/q6asm.c
++index 4b11f66c..6eac5680 100644
++--- a/sound/soc/msm/qdsp6v2/q6asm.c
+++++ b/sound/soc/msm/qdsp6v2/q6asm.c
++@@ -2470,7 +2470,8 @@ static int __q6asm_open_write(struct audio_client *ac, uint32_t format,
++ 	open.sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
++ 	open.bits_per_sample = bits_per_sample;
++ 
++-	open.postprocopo_id = q6asm_get_asm_topology();
+++	open.postprocopo_id = ac->no_postproc ? NULL_POPP_TOPOLOGY :
+++						q6asm_get_asm_topology();
++ 
++ 	/*
++ 	 * For Gapless playback it will use the same session for next stream,
++@@ -2567,6 +2568,9 @@ static int __q6asm_open_write(struct audio_client *ac, uint32_t format,
++ 	}
++ 	ac->io_mode |= TUN_WRITE_IO_MODE;
++ 
+++	if (ac->no_postproc)
+++		return 0;
+++
++ 	rc = q6asm_send_asm_cal(ac);
++ 	pr_debug("%s: q6asm_send_asm_cal ret=%d\n", __func__, rc);
++ 
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/later/0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/later/0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+similarity index 100%
+rename from kernel-port/patches/later/0014-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+rename to kernel-port/patches/later/0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+-- 
+2.56.1.windows.1
+

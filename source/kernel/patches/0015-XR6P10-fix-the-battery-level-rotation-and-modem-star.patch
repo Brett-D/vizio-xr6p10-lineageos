@@ -1,0 +1,530 @@
+From 898483634a53d1052fb2cc7a4fd4d72964a09bc2 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:33:30 -0800
+Subject: [PATCH 15/37] XR6P10: fix the battery level, rotation and modem start
+
+From the logs of the first combined build:
+- rmt_storage lacked the wakelock group and exited, so the modem firmware,
+  which hosts the audio DSP, crashed and the sound card came too late.
+- Without vm_bms the kernel reported 0% for good. Report a voltage estimate
+  instead, start vm_bms earlier and give it the two files it writes.
+- MPU6500 acceleration was 16 times too high.
+- A missing DSP no longer blocks every codec access for five seconds.
+
+The charge limit moves to patches/later and is no longer built by default.
+Built, but not run on the tablet yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  24 ++--
+ kernel-port/build.sh                          |  13 ++-
+ kernel-port/charge_limit.config               |   2 +
+ ...s-do-not-report-0-when-no-gauge-daem.patch | 104 ++++++++++++++++++
+ ...port-MPU6500-acceleration-at-1024-LS.patch |  85 ++++++++++++++
+ ...ot-wait-for-a-missing-DSP-on-every-c.patch |  82 ++++++++++++++
+ ...-charger-add-a-charge-voltage-limit.patch} |   2 +-
+ kernel-port/xr6p10_pie.config                 |   3 -
+ vendor-port/README.md                         |   8 +-
+ vendor-port/init/audio.rc                     |   3 +
+ vendor-port/init/battery.rc                   |  12 +-
+ 11 files changed, 317 insertions(+), 21 deletions(-)
+ create mode 100644 kernel-port/charge_limit.config
+ create mode 100644 kernel-port/patches/0009-power-qpnp-vm-bms-do-not-report-0-when-no-gauge-daem.patch
+ create mode 100644 kernel-port/patches/0010-input-mpu6050-report-MPU6500-acceleration-at-1024-LS.patch
+ create mode 100644 kernel-port/patches/0011-ASoC-q6core-do-not-wait-for-a-missing-DSP-on-every-c.patch
+ rename kernel-port/patches/{0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch => later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch} (99%)
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index dde0e328720413b3296e41aad8a3dfb09c0e8dd6..f02dfe3f5c4255df8f8a5324525067f07493b10e 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,8 +5,9 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-Android 9 boots on the tablet with patches 1-3. Patches 4-9 have been built but
+-not yet run on it.
++Android 9 boots on the tablet with patches 1-8. Wi-Fi, Bluetooth audio, vibration
++and double-tap wake work. Patches 9-11 fix faults found in that build and have been
++built but not yet run. The charge limit in `patches/later` is not built by default.
+ 
+ | | |
+ |---|---|
+@@ -57,12 +58,19 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+    driver was copied from. The sensors are `tmd27713-light` and
+    `tmd27713-proximity` in `/sys/class/sensors`. Also fix missing first light
+    readings and a proximity interrupt that could stay off.
+-9. Battery life: limit the charge voltage to 4.00 V, about 83%, instead of 4.17 V.
+-   See [Charge limit](#charge-limit).
++9. Battery: when `vm_bms` is not running, report an estimate from the voltage
++   instead of 0%, and return to the gauge when it starts. Android shuts down at 0%
++   without a charger.
++10. Motion sensor: report 1024 counts per g for the MPU6500, as stock does. The
++    values were 16 times too high, so Android ignored them for rotation.
++11. Audio: do not wait five seconds for a missing DSP on every codec access.
+ 
+ ## Charge limit
+ 
+-`CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000` applies from the moment this kernel
++`patches/later` and `charge_limit.config` limit charging to 4.00 V, about 83%,
++instead of 4.17 V. Set `CHARGE_LIMIT=1` when running `build.sh` to include them.
++
++`CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000` applies from the moment that kernel
+ starts the charger, so it covers Android and charging while the tablet is off. It
+ does not cover the bootloader or a recovery that uses another kernel, such as one
+ with the stock kernel. 4.00 V is the lowest this charger supports.
+@@ -78,10 +86,10 @@ For a full charge until the next reboot, as root:
+     echo 4000000 > voltage_max             # back to the limit
+ 
+ Values above the stock maximum are reduced to it, and the lower limits for a cool
+-or warm battery still apply. Set the option to 0 to build without a limit.
++or warm battery still apply.
+ 
+-Before using it, check with the limit off that the battery level moves away from
+-50% and reaches 100%. Then check that:
++Before using it, check with the normal kernel that the battery level follows the
++real charge and reaches 100%. Then check that:
+ 
+ 1. `dmesg` has `charge voltage limited to 4000 mV`.
+ 2. `voltage_now` levels off near 4000000 on the charger, awake and asleep.
+diff --git a/kernel-port/build.sh b/kernel-port/build.sh
+index b0eaee6ac4bc98cb2eda8c349ceb44efed054835..25bc9f73f5a3b8adcdfa427cc14db5a4b97de19b 100644
+--- a/kernel-port/build.sh
++++ b/kernel-port/build.sh
+@@ -3,20 +3,25 @@
+ #
+ # LINUX_DIR must be a clean git checkout of LineageOS/android_kernel_cyanogen_msm8916.
+ # CROSS_COMPILE_PREFIX must name a GCC 4.8 toolchain, e.g. .../arm-eabi-4.8/bin/arm-eabi-
++# Set CHARGE_LIMIT=1 to include the 4.00 V charge limit.
+ set -euo pipefail
+ 
+ BASE_COMMIT=7ac9a15c
+ here=$(cd "$(dirname "$0")" && pwd)
+-[ $# -eq 4 ] || { sed -n '2,5p' "$0"; exit 2; }
++[ $# -eq 4 ] || { sed -n '2,6p' "$0"; exit 2; }
+ linux=$(realpath "$1"); stock=$(realpath "$2"); mkdir -p "$3"; out=$(realpath "$3"); cross=$4
+ jobs=${JOBS:-$(nproc)}
++patches=("$here"/patches/*.patch); configs=("$here/xr6p10_pie.config")
++if [ "${CHARGE_LIMIT:-0}" = 1 ]; then
++	patches+=("$here"/patches/later/*.patch); configs+=("$here/charge_limit.config")
++fi
+ 
+ [ -z "$(git -C "$linux" status --porcelain --untracked-files=no)" ] ||
+ 	{ echo "error: $linux has local changes" >&2; exit 1; }
+ git -C "$linux" checkout -q --detach "$BASE_COMMIT"
+ # Fixed identities and dates keep the patched commit, and so the version string, reproducible.
+ GIT_COMMITTER_NAME=xr6p10 GIT_COMMITTER_EMAIL=xr6p10@localhost \
+-	git -C "$linux" am -q --committer-date-is-author-date "$here"/patches/*.patch
++	git -C "$linux" am -q --committer-date-is-author-date "${patches[@]}"
+ 
+ # The stock config is embedded in the stock kernel; it is not copied into this repository.
+ python3 - "$stock" "$out/stock.config" <<'EOF'
+@@ -33,7 +38,7 @@ export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_VERSION=1
+ # CC is given explicitly to bypass the tree's Python 2 compiler wrapper.
+ mk() { make -C "$linux" -j"$jobs" O="$out" CROSS_COMPILE="$cross" CC="${cross}gcc" HOSTCFLAGS="-O2 -fcommon -w" "$@"; }
+ 
+-(cd "$linux" && scripts/kconfig/merge_config.sh -m -O "$out" "$out/stock.config" "$here/xr6p10_pie.config" >/dev/null)
++(cd "$linux" && scripts/kconfig/merge_config.sh -m -O "$out" "$out/stock.config" "${configs[@]}" >/dev/null)
+ mk olddefconfig >/dev/null
+ missing=0
+ while read -r line; do
+@@ -43,7 +48,7 @@ while read -r line; do
+ 	*) continue ;;
+ 	esac
+ 	grep -qxF "$line" "$out/.config" || { echo "error: not applied: $line" >&2; missing=1; }
+-done < <(tr -d '\r' <"$here/xr6p10_pie.config")
++done < <(cat "${configs[@]}" | tr -d '\r')
+ [ $missing -eq 0 ]
+ 
+ mk zImage
+diff --git a/kernel-port/charge_limit.config b/kernel-port/charge_limit.config
+new file mode 100644
+index 0000000000000000000000000000000000000000..aa42d2027565e1ce02a2eabf834634215c4f23fd
+--- /dev/null
++++ b/kernel-port/charge_limit.config
+@@ -0,0 +1,2 @@
++# Battery life: charge to 4.00 V (about 83%) instead of stock's 4.17 V.
++CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000
+diff --git a/kernel-port/patches/0009-power-qpnp-vm-bms-do-not-report-0-when-no-gauge-daem.patch b/kernel-port/patches/0009-power-qpnp-vm-bms-do-not-report-0-when-no-gauge-daem.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1dddb01e4a86263c23b55e7fccd0e07e2b1251e
+--- /dev/null
++++ b/kernel-port/patches/0009-power-qpnp-vm-bms-do-not-report-0-when-no-gauge-daem.patch
+@@ -0,0 +1,104 @@
++From f03c67300357b72137fee1312eb10311cb7a84fc Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 13:29:53 -0800
++Subject: [PATCH 09/11] power: qpnp-vm-bms: do not report 0% when no gauge
++ daemon runs
++
++If userspace has not opened /dev/vm_bms after 60 s, the driver switches to
++an estimate from the battery voltage. It never started the work that
++calculates that estimate, so it reported the initial 0 for good, and
++Android shuts down at 0% without external power.
++
++Calculate the estimate before switching and keep it up to date. Go back to
++the gauge when the daemon opens the device later, and fall back again if
++the daemon goes away.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/power/qpnp-vm-bms.c | 40 ++++++++++++++++++++++++++++++++++---
++ 1 file changed, 37 insertions(+), 3 deletions(-)
++
++diff --git a/drivers/power/qpnp-vm-bms.c b/drivers/power/qpnp-vm-bms.c
++index b24b34b4..679162bb 100644
++--- a/drivers/power/qpnp-vm-bms.c
+++++ b/drivers/power/qpnp-vm-bms.c
++@@ -208,6 +208,7 @@ struct qpnp_bms_chip {
++ 	int				current_now;
++ 	int				prev_current_now;
++ 	int				prev_voltage_based_soc;
+++	bool				voltage_soc_fallback;
++ 	int				calculate_soc_ms;
++ 	int				voltage_soc_uv;
++ 	int				battery_present;
++@@ -2153,11 +2154,32 @@ static void voltage_soc_timeout_work(struct work_struct *work)
++ 	struct qpnp_bms_chip *chip = container_of(work,
++ 				struct qpnp_bms_chip,
++ 				voltage_soc_timeout_work.work);
+++	int rc;
++ 
++ 	mutex_lock(&chip->bms_device_mutex);
++-	if (!chip->bms_dev_open) {
++-		pr_warn("BMS device not opened, using voltage based SOC\n");
++-		chip->dt.cfg_use_voltage_soc = true;
+++	if (!chip->bms_dev_open && !chip->dt.cfg_use_voltage_soc) {
+++		/*
+++		 * Have a value before switching to it: the initial one is 0,
+++		 * which makes userspace shut down.
+++		 */
+++		mutex_lock(&chip->last_soc_mutex);
+++		rc = calculate_soc_from_voltage(chip);
+++		if (!rc) {
+++			pr_warn("BMS device not opened, using voltage based SOC %d\n",
+++					chip->prev_voltage_based_soc);
+++			chip->dt.cfg_use_voltage_soc = true;
+++			chip->voltage_soc_fallback = true;
+++		}
+++		mutex_unlock(&chip->last_soc_mutex);
+++
+++		if (rc)
+++			schedule_delayed_work(&chip->voltage_soc_timeout_work,
+++				msecs_to_jiffies(
+++					chip->dt.cfg_voltage_soc_timeout_ms));
+++		else
+++			/* This keeps the voltage based SOC up to date. */
+++			mod_delayed_work(system_wq,
+++					&chip->monitor_soc_work, 0);
++ 	}
++ 	mutex_unlock(&chip->bms_device_mutex);
++ }
++@@ -3154,6 +3176,14 @@ static int vm_bms_open(struct inode *inode, struct file *file)
++ 
++ 	chip->bms_dev_open = true;
++ 	file->private_data = chip;
+++	if (chip->voltage_soc_fallback) {
+++		pr_info("BMS device opened, leaving voltage based SOC\n");
+++		mutex_lock(&chip->last_soc_mutex);
+++		chip->voltage_soc_fallback = false;
+++		chip->dt.cfg_use_voltage_soc = false;
+++		mutex_unlock(&chip->last_soc_mutex);
+++		mod_delayed_work(system_wq, &chip->monitor_soc_work, 0);
+++	}
++ 	pr_debug("BMS device opened\n");
++ 
++ 	mutex_unlock(&chip->bms_device_mutex);
++@@ -3170,6 +3200,9 @@ static int vm_bms_release(struct inode *inode, struct file *file)
++ 
++ 	chip->bms_dev_open = false;
++ 	pm_relax(chip->dev);
+++	/* Nothing updates the gauge now, so fall back unless it is reopened. */
+++	schedule_delayed_work(&chip->voltage_soc_timeout_work,
+++		msecs_to_jiffies(chip->dt.cfg_voltage_soc_timeout_ms));
++ 	pr_debug("BMS device closed\n");
++ 
++ 	mutex_unlock(&chip->bms_device_mutex);
++@@ -3997,6 +4030,7 @@ static int qpnp_vm_bms_remove(struct spmi_device *spmi)
++ {
++ 	struct qpnp_bms_chip *chip = dev_get_drvdata(&spmi->dev);
++ 
+++	cancel_delayed_work_sync(&chip->voltage_soc_timeout_work);
++ 	cancel_delayed_work_sync(&chip->monitor_soc_work);
++ 	debugfs_remove_recursive(chip->debug_root);
++ 	device_destroy(chip->bms_class, chip->dev_no);
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0010-input-mpu6050-report-MPU6500-acceleration-at-1024-LS.patch b/kernel-port/patches/0010-input-mpu6050-report-MPU6500-acceleration-at-1024-LS.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..74a2287f1fab717425a77ce74d122cefd37c8a97
+--- /dev/null
++++ b/kernel-port/patches/0010-input-mpu6050-report-MPU6500-acceleration-at-1024-LS.patch
+@@ -0,0 +1,85 @@
++From 3d7ed6ab7f308a60144064da02f1189d2e246bb5 Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 13:29:53 -0800
++Subject: [PATCH 10/11] input: mpu6050: report MPU6500 acceleration at 1024
++ LSB/g
++
++The MPU6500 sensor HAL converts with 9.80665 / 1024. The driver sent
++16384 LSB/g, so a tablet at rest showed 158 m/s^2 and Android ignored it
++for rotation. The stock MPU6500 driver also divides by 16.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/input/misc/mpu6050.c | 29 ++++++++++++++++++++---------
++ 1 file changed, 20 insertions(+), 9 deletions(-)
++
++diff --git a/drivers/input/misc/mpu6050.c b/drivers/input/misc/mpu6050.c
++index c9c87ae1..9740668a 100644
++--- a/drivers/input/misc/mpu6050.c
+++++ b/drivers/input/misc/mpu6050.c
++@@ -334,6 +334,17 @@ static const u8 mpu_accel_fs_shift[NUM_ACCL_FSR] = {
++ 	ACCEL_SCALE_SHIFT_16G, /* ACCEL_FS_16G */
++ };
++ 
+++/*
+++ * The range shift gives 16384 LSB/g. The MPU6500 sensor HAL expects 1024
+++ * LSB/g, as the stock MPU6500 driver reports.
+++ */
+++static int mpu_accel_value(struct mpu6050_sensor *sensor, int raw, u32 shift)
+++{
+++	int value = raw << shift;
+++
+++	return sensor->chip_type == INV_MPU6500 ? value >> 4 : value;
+++}
+++
++ /* Function declarations */
++ static int gyro_poll_thread(void *data);
++ static int accel_poll_thread(void *data);
++@@ -676,11 +687,11 @@ static void mpu6050_read_single_event(struct mpu6050_sensor *sensor)
++ 		mpu6050_acc_data_process(sensor);
++ 		shift = mpu_accel_fs_shift[sensor->cfg.accel_fs];
++ 		input_report_abs(sensor->accel_dev, ABS_X,
++-			(sensor->axis.x << shift));
+++			mpu_accel_value(sensor, sensor->axis.x, shift));
++ 		input_report_abs(sensor->accel_dev, ABS_Y,
++-			(sensor->axis.y << shift));
+++			mpu_accel_value(sensor, sensor->axis.y, shift));
++ 		input_report_abs(sensor->accel_dev, ABS_Z,
++-			(sensor->axis.z << shift));
+++			mpu_accel_value(sensor, sensor->axis.z, shift));
++ 		input_event(sensor->gyro_dev,
++ 				EV_SYN, SYN_TIME_SEC,
++ 				ktime_to_timespec(timestamp).tv_sec);
++@@ -933,11 +944,11 @@ static int accel_poll_thread(void *data)
++ 		mpu6050_acc_data_process(sensor);
++ 		shift = mpu_accel_fs_shift[sensor->cfg.accel_fs];
++ 		input_report_abs(sensor->accel_dev, ABS_X,
++-			(sensor->axis.x << shift));
+++			mpu_accel_value(sensor, sensor->axis.x, shift));
++ 		input_report_abs(sensor->accel_dev, ABS_Y,
++-			(sensor->axis.y << shift));
+++			mpu_accel_value(sensor, sensor->axis.y, shift));
++ 		input_report_abs(sensor->accel_dev, ABS_Z,
++-			(sensor->axis.z << shift));
+++			mpu_accel_value(sensor, sensor->axis.z, shift));
++ 		input_event(sensor->accel_dev,
++ 				EV_SYN, SYN_TIME_SEC,
++ 				ktime_to_timespec(timestamp).tv_sec);
++@@ -1693,11 +1704,11 @@ static void mpu6050_flush_fifo(struct mpu6050_sensor *sensor)
++ 
++ 			shift = mpu_accel_fs_shift[sensor->cfg.accel_fs];
++ 			input_report_abs(sensor->accel_dev, ABS_X,
++-				(sensor->axis.x << shift));
+++				mpu_accel_value(sensor, sensor->axis.x, shift));
++ 			input_report_abs(sensor->accel_dev, ABS_Y,
++-				(sensor->axis.y << shift));
+++				mpu_accel_value(sensor, sensor->axis.y, shift));
++ 			input_report_abs(sensor->accel_dev, ABS_Z,
++-				(sensor->axis.z << shift));
+++				mpu_accel_value(sensor, sensor->axis.z, shift));
++ 			input_event(sensor->accel_dev,
++ 				EV_SYN, SYN_TIME_SEC,
++ 				(int)sec);
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0011-ASoC-q6core-do-not-wait-for-a-missing-DSP-on-every-c.patch b/kernel-port/patches/0011-ASoC-q6core-do-not-wait-for-a-missing-DSP-on-every-c.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..24f3f81f83fa4aeeeeefc754b6daef8d39492af7
+--- /dev/null
++++ b/kernel-port/patches/0011-ASoC-q6core-do-not-wait-for-a-missing-DSP-on-every-c.patch
+@@ -0,0 +1,82 @@
++From 9d38748ed2a7a66bc3aa1a9ca2f7d561c270e39a Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 13:29:53 -0800
++Subject: [PATCH 11/11] ASoC: q6core: do not wait for a missing DSP on every
++ codec access
++
++After a failed version query, ask again only when the DSP's service has
++appeared. Each attempt waits 5 s, so while the DSP was down the sound card
++took 40 s to register and blocked the audio HAL.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/soc/qcom/qdsp6v2/apr_tal.c | 12 ++++++++++++
++ include/linux/qdsp6v2/apr_tal.h    |  1 +
++ sound/soc/msm/qdsp6v2/q6core.c     |  8 +++++++-
++ 3 files changed, 20 insertions(+), 1 deletion(-)
++
++diff --git a/drivers/soc/qcom/qdsp6v2/apr_tal.c b/drivers/soc/qcom/qdsp6v2/apr_tal.c
++index 6d93d260..8eeb57be 100644
++--- a/drivers/soc/qcom/qdsp6v2/apr_tal.c
+++++ b/drivers/soc/qcom/qdsp6v2/apr_tal.c
++@@ -225,6 +225,18 @@ int apr_tal_close(struct apr_svc_ch_dev *apr_ch)
++ 	return r;
++ }
++ 
+++/* True if the audio service is there, so opening it does not have to wait. */
+++bool apr_tal_audio_ready(uint32_t dest)
+++{
+++	struct apr_svc_ch_dev *svc;
+++
+++	if (dest >= APR_DEST_MAX)
+++		return false;
+++
+++	svc = &apr_svc_ch[APR_DL_SMD][dest][APR_CLIENT_AUDIO];
+++	return svc->ch || svc->dest_state;
+++}
+++
++ static int apr_smd_probe(struct platform_device *pdev)
++ {
++ 	int dest;
++diff --git a/include/linux/qdsp6v2/apr_tal.h b/include/linux/qdsp6v2/apr_tal.h
++index dd644246..b756bbbb 100644
++--- a/include/linux/qdsp6v2/apr_tal.h
+++++ b/include/linux/qdsp6v2/apr_tal.h
++@@ -38,6 +38,7 @@ struct apr_svc_ch_dev *apr_tal_open(uint32_t svc, uint32_t dest,
++ 			uint32_t dl, apr_svc_cb_fn func, void *priv);
++ int apr_tal_write(struct apr_svc_ch_dev *apr_ch, void *data, int len);
++ int apr_tal_close(struct apr_svc_ch_dev *apr_ch);
+++bool apr_tal_audio_ready(uint32_t dest);
++ struct apr_svc_ch_dev {
++ 	struct smd_channel *ch;
++ 	spinlock_t         lock;
++diff --git a/sound/soc/msm/qdsp6v2/q6core.c b/sound/soc/msm/qdsp6v2/q6core.c
++index 77d58b47..14a28aa5 100644
++--- a/sound/soc/msm/qdsp6v2/q6core.c
+++++ b/sound/soc/msm/qdsp6v2/q6core.c
++@@ -19,6 +19,7 @@
++ #include <linux/sched.h>
++ #include <linux/slab.h>
++ #include <linux/qdsp6v2/apr.h>
+++#include <linux/qdsp6v2/apr_tal.h>
++ #include <linux/ratelimit.h>
++ #include <soc/qcom/smd.h>
++ #include <soc/qcom/ocmem.h>
++@@ -407,8 +408,13 @@ fail_cmd:
++ 
++ enum q6_subsys_image q6core_get_avs_version(void)
++ {
+++	/*
+++	 * Asking waits 5 s for a DSP that is not there, on every codec access.
+++	 * After a failure, ask again only once its service has appeared.
+++	 */
++ 	if (q6core_lcl.q6_core_avs_version == 0 ||
++-	    q6core_lcl.q6_core_avs_version == Q6_SUBSYS_INVALID)
+++	    (q6core_lcl.q6_core_avs_version == Q6_SUBSYS_INVALID &&
+++	     apr_tal_audio_ready(apr_get_dest_id("ADSP"))))
++ 		core_get_adsp_ver();
++ 	return q6core_lcl.q6_core_avs_version;
++ }
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+similarity index 99%
+rename from kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+rename to kernel-port/patches/later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+index 248cce7d47c84b9b35be02686eb4f8334a717837..b866f81c40b7c99f6209b4a87f7ab956126c88fb 100644
+--- a/kernel-port/patches/0009-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
++++ b/kernel-port/patches/later/0012-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+@@ -1,4 +1,4 @@
+-From af312f14830816203201cd990f096d86f63156e0 Mon Sep 17 00:00:00 2001
++From bc61c50e7c8d47e3fa7fbb3eb86a9fca9f17fde1 Mon Sep 17 00:00:00 2001
+ From: Copilot App <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 12:59:51 -0800
+ Subject: [PATCH] power: qpnp-linear-charger: add a charge voltage limit
+diff --git a/kernel-port/xr6p10_pie.config b/kernel-port/xr6p10_pie.config
+index e759a478e2ed3d6fb520b78d7c71201530bcf7f5..9a181912060c38e8bf4fa70c6b726211bd63fb3f 100644
+--- a/kernel-port/xr6p10_pie.config
++++ b/kernel-port/xr6p10_pie.config
+@@ -51,6 +51,3 @@ CONFIG_MSM_PRESERVE_MEM=y
+ 
+ # Double-tap to wake; off until userspace enables it.
+ CONFIG_TOUCHSCREEN_FT5X06_GESTURE=y
+-
+-# Battery life: charge to 4.00 V (about 83%) instead of stock's 4.17 V.
+-CONFIG_QPNP_LINEAR_CHARGER_LIMIT_MV=4000
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index ceb21690aade9691c870477c92dcce1785f26790..7f0ea8b597764627fc879299663d8e4562a85fb9 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -36,7 +36,7 @@ last column conditional.
+ | `gpu` | Adreno 405 driver and firmware, CAF gralloc, composer and memtrack | `ro.hardware.egl=swiftshader`, `ro.opengles.version=131072` |
+ | `audio` | CAF audio HAL, stock mixer paths and calibration, audio DSP start, `rmt_storage` and `irsc_util` | generic `primary_audio_policy_configuration.xml` copy line |
+ | `thermal` | stock `thermal-engine` and its configuration | |
+-| `battery` | stock `vm_bms` battery gauge service | |
++| `battery` | stock `vm_bms` battery gauge service; needed for a correct level | |
+ | `wlan` | Pronto firmware, `wcnss_service`, Wi-Fi HAL, supplicant, hostapd | |
+ | `sensors` | stock accelerometer and gyroscope library and its calibration modules | |
+ | `bluetooth` | stock `hci_qcomm_init` loader and its libraries | |
+@@ -82,7 +82,9 @@ stock does. The sound card registers once it is running. The policy uses the
+ device tree's `vendor_xr6p10_firmware` type, so it does not compile without it.
+ 
+ `rmt_storage` lets that firmware read **and write** the tablet's own `modemst1`,
+-`modemst2`, `fsg` and `fsc` partitions, as on stock. Back them up first.
++`modemst2`, `fsg` and `fsc` partitions, as on stock. Back them up first. If it is
++not running, the firmware crashes after 40 seconds with "Watchdog detects stalled
++initialization" and there is no sound.
+ 
+ After booting, check in this order:
+ 
+@@ -117,7 +119,7 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+   `gpu wlan`, `gpu wlan sensors audio`, `gpu wlan sensors audio bluetooth video`
+   and all features. There were no duplicate destinations.
+ - The policy compiled with `checkpolicy`, including neverallow rules, for each
+-  feature, for `gpu wlan audio` and for all of them, in `user` and `userdebug`, together with the
++  feature, for `gpu wlan audio`, for that set with `battery` and for all of them, in `user` and `userdebug`, together with the
+   LineageOS 16 platform policy and the device tree's own policy.
+ - Missing symbols in the stock libraries were looked for, but nothing has been
+   loaded on Android 9.
+diff --git a/vendor-port/init/audio.rc b/vendor-port/init/audio.rc
+index 6cc64ae5a904bf1418465cdd554cd6199448a635..e5392d6bd3684691427c8c7d53994c57f164d0bd 100644
+--- a/vendor-port/init/audio.rc
++++ b/vendor-port/init/audio.rc
+@@ -16,6 +16,9 @@ service irsc_util /vendor/bin/irsc_util /vendor/etc/sec_config
+ 
+ # Reads and writes the modem's own partitions (modemst1, modemst2, fsg, fsc) when
+ # the firmware asks for them, as stock does. It drops root after opening them.
++# Without the wakelock group it exits at once, and the modem firmware, which waits
++# for it, crashes after 40 seconds.
+ service rmt_storage /vendor/bin/rmt_storage
+     class core
+     user root
++    group root wakelock
+diff --git a/vendor-port/init/battery.rc b/vendor-port/init/battery.rc
+index 32de8f013beb963855032d14a7ff99276b6f3681..2006e2fd520b40e4de29c86abdb383bf99307850 100644
+--- a/vendor-port/init/battery.rc
++++ b/vendor-port/init/battery.rc
+@@ -1,5 +1,13 @@
+-# The kernel's battery gauge driver relies on this service for charge updates.
++# vm_bms switches to the system user before it writes these.
++on post-fs-data
++    chown root system /sys/class/power_supply/bms/current_now
++    chown root system /sys/class/power_supply/bms/voltage_ocv
++    chmod 0664 /sys/class/power_supply/bms/current_now
++    chmod 0664 /sys/class/power_supply/bms/voltage_ocv
++
++# The kernel's battery gauge driver relies on this service for charge updates. If
++# it is not running within 60 seconds, the driver estimates from the voltage.
+ service vm_bms /vendor/bin/vm_bms
+-    class late_start
++    class core
+     user root
+     group root wakelock
+-- 
+2.56.1.windows.1
+

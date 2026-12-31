@@ -1,0 +1,219 @@
+From e7d18a63032f4e898af18e6712b3e8bdfc6880bc Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:51:33 -0800
+Subject: [PATCH 13/37] vendor-port: add the bluetooth and video features
+
+bluetooth copies the stock hci_qcomm_init loader and its libraries, and
+video copies the Venus firmware. Give /dev/smd2 and /dev/smd3 the group
+Android 9 uses for Bluetooth; stock's net_bt_stack no longer exists.
+
+The device tree supplies the HALs, services and SELinux rules. Not run on
+the tablet yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md                         | 19 ++++++++----
+ vendor-port/extractor/src/main.rs             | 12 +++++++-
+ .../ueventd.gpu-wlan-audio-bluetooth-video.rc | 11 +++++++
+ vendor-port/init/ueventd.qcom.rc              |  3 ++
+ vendor-port/makefiles/XR6P10-vendor.mk        |  4 ++-
+ vendor-port/proprietary-files.txt             | 30 +++++++++++++++----
+ 6 files changed, 66 insertions(+), 13 deletions(-)
+ create mode 100644 vendor-port/init/ueventd.gpu-wlan-audio-bluetooth-video.rc
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 9f898d6fce313beefdb1d0d7b3756f799a095839..ceb21690aade9691c870477c92dcce1785f26790 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -12,7 +12,7 @@ is off by default, so the software-rendered first boot does not depend on it.
+     cargo run --release --manifest-path vendor-port/extractor/Cargo.toml -- \
+         XR6P10-system.img LINEAGE/vendor/vizio/XR6P10
+ 
+-The tool reads the raw ext4 image directly. It checks all 72 files (27 MB)
++The tool reads the raw ext4 image directly. It checks all 82 files (29 MB)
+ against the SHA-256 values in `proprietary-files.txt` before writing anything,
+ and refuses an output directory that is not empty. Do not publish the output.
+ 
+@@ -39,6 +39,8 @@ last column conditional.
+ | `battery` | stock `vm_bms` battery gauge service | |
+ | `wlan` | Pronto firmware, `wcnss_service`, Wi-Fi HAL, supplicant, hostapd | |
+ | `sensors` | stock accelerometer and gyroscope library and its calibration modules | |
++| `bluetooth` | stock `hci_qcomm_init` loader and its libraries | |
++| `video` | Venus firmware for hardware video decoding | |
+ 
+ `gpu` and `audio` also need the patched kernel source from `kernel-port` at
+ `kernel/vizio/XR6P10`, with no build output in it. The CAF HALs use its headers;
+@@ -47,10 +49,17 @@ the prebuilt kernel image is still the one that boots.
+ `sensors` copies only the three stock libraries. The device tree supplies the
+ sensor HAL, `/vendor/etc/sensors/hals.conf` and the SELinux rules.
+ 
++`bluetooth` and `video` also copy only stock files. The device tree supplies the
++HALs, the service that runs `hci_qcomm_init` and the SELinux rules. Bluetooth needs
++`wlan` too, because it runs on the Wi-Fi firmware, and
++`ro.qualcomm.bt.hci_transport=smd`; otherwise the loader tries a serial port.
++
+ Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
+ own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`;
+ `gpu wlan` adds `/dev/wcnss_wlan` and `/dev/wcnss_ctrl`, and `gpu wlan audio` also
+-adds `/dev/msm_audio_cal` and `/dev/msm_rtac`. `sensors` makes no difference. The
++adds `/dev/msm_audio_cal` and `/dev/msm_rtac`. `gpu wlan audio bluetooth video` also adds `/dev/smd2`,
++`/dev/smd3` and `/dev/video*`. `sensors` makes no difference, and any other set
++installs the full list. The
+ file and the policy are part of the boot ramdisk, so flash the matching `boot.img`
+ and `system.img` together. It has to be in the root directory because `ueventd` starts before
+ `/system` is mounted.
+@@ -99,14 +108,14 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+   echo cancellation may need tuning.
+ - Headphone detection needs `config_useDevInputEventForAudioJack` in the
+   framework overlay.
+-- Not covered: Bluetooth, hardware video decoding, hardware-backed
+-  keys and Vizio's display colour service.
++- Not covered: hardware-backed keys and Vizio's display colour service.
+ 
+ ## What was checked
+ 
+ - The extractor ran against the stock image and every hash matched.
+ - The generated makefiles were parsed with GNU make for no features, `audio`,
+-  `gpu wlan`, `gpu wlan sensors audio` and all features. There were no duplicate destinations.
++  `gpu wlan`, `gpu wlan sensors audio`, `gpu wlan sensors audio bluetooth video`
++  and all features. There were no duplicate destinations.
+ - The policy compiled with `checkpolicy`, including neverallow rules, for each
+   feature, for `gpu wlan audio` and for all of them, in `user` and `userdebug`, together with the
+   LineageOS 16 platform policy and the device tree's own policy.
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index ac283789e9123d5ed4fcb27348ef175e4bc060a7..0ce822cc60405ad888b581e4b82b440356294744 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -8,7 +8,16 @@ use std::{env, fs, path::Path, process::exit};
+ 
+ type Res<T> = Result<T, String>;
+ 
+-const FEATURES: &[&str] = &["gpu", "audio", "thermal", "battery", "wlan", "sensors"];
++const FEATURES: &[&str] = &[
++    "gpu",
++    "audio",
++    "thermal",
++    "battery",
++    "wlan",
++    "sensors",
++    "bluetooth",
++    "video",
++];
+ const LIST: &str = include_str!("../../proprietary-files.txt");
+ 
+ macro_rules! embed {
+@@ -32,6 +41,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "init/battery.rc",
+     "init/cpu.rc",
+     "init/thermal.rc",
++    "init/ueventd.gpu-wlan-audio-bluetooth-video.rc",
+     "init/ueventd.gpu-wlan-audio.rc",
+     "init/ueventd.gpu-wlan.rc",
+     "init/ueventd.gpu.rc",
+diff --git a/vendor-port/init/ueventd.gpu-wlan-audio-bluetooth-video.rc b/vendor-port/init/ueventd.gpu-wlan-audio-bluetooth-video.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..bad92802c0cc08e419c7140b0e83f9b050064fd7
+--- /dev/null
++++ b/vendor-port/init/ueventd.gpu-wlan-audio-bluetooth-video.rc
+@@ -0,0 +1,11 @@
++# Installed as /ueventd.qcom.rc when gpu, wlan, audio, bluetooth and
++# video are the only features.
++/dev/ion                  0664   system     system
++/dev/kgsl-3d0             0666   system     system
++/dev/msm_audio_cal        0660   system     audio
++/dev/msm_rtac             0660   system     audio
++/dev/wcnss_wlan           0660   system     system
++/dev/wcnss_ctrl           0660   system     system
++/dev/smd2                 0660   bluetooth  bluetooth
++/dev/smd3                 0660   bluetooth  bluetooth
++/dev/video*               0660   system     camera
+diff --git a/vendor-port/init/ueventd.qcom.rc b/vendor-port/init/ueventd.qcom.rc
+index 5475a1a5b7183745934c374a1d272c739ce909db..356a3633be2fcc589c8bbe42268969c6a941ac2d 100644
+--- a/vendor-port/init/ueventd.qcom.rc
++++ b/vendor-port/init/ueventd.qcom.rc
+@@ -8,3 +8,6 @@
+ /dev/battery_data         0660   system     system
+ /dev/wcnss_wlan           0660   system     system
+ /dev/wcnss_ctrl           0660   system     system
++/dev/smd2                 0660   bluetooth  bluetooth
++/dev/smd3                 0660   bluetooth  bluetooth
++/dev/video*               0660   system     camera
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index 6379a7f297ba8d35b40564adf4582d39e2fa1fed..d77d0148ad2a7bcf54e567b08ea359d8e808d068 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -1,7 +1,7 @@
+ # Set XR6P10_VENDOR_FEATURES in the product makefile before inheriting this file.
+ # Nothing is installed when it is empty.
+ XR6P10_VENDOR := vendor/vizio/XR6P10
+-XR6P10_KNOWN_FEATURES := gpu audio thermal battery wlan sensors
++XR6P10_KNOWN_FEATURES := gpu audio thermal battery wlan sensors bluetooth video
+ ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
+ $(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
+ endif
+@@ -16,6 +16,8 @@ else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),gpu wlan)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan.rc:root/ueventd.qcom.rc
+ else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),audio gpu wlan)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan-audio.rc:root/ueventd.qcom.rc
++else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),audio bluetooth gpu video wlan)
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan-audio-bluetooth-video.rc:root/ueventd.qcom.rc
+ else
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
+diff --git a/vendor-port/proprietary-files.txt b/vendor-port/proprietary-files.txt
+index 94276c062d6fac62ff0212b4a27fd37c39aa938a..dbcaa5c9c16e54ad2b9ea53f14d8e533cd6b5cbb 100644
+--- a/vendor-port/proprietary-files.txt
++++ b/vendor-port/proprietary-files.txt
+@@ -26,8 +26,17 @@ vendor/lib/libsc-a3xx.so:vendor/lib/libsc-a3xx.so|663c863adb715b12314db9212d8736
+ etc/firmware/a420_pfp.fw:vendor/firmware/a420_pfp.fw|cca23b697d4a08d8146893985f8196960106a936de74d9a60d6e70cca79d46eb
+ etc/firmware/a420_pm4.fw:vendor/firmware/a420_pm4.fw|1ceae8d135274534f109d3cbc12d775cb6d8878e4cdb039a72f6aebf29528e98
+ 
+-[audio thermal]
++[audio thermal bluetooth]
+ vendor/lib/libdiag.so:vendor/lib/libdiag.so|53707361676a7b946df5fcc1b0c74a3f39ac37dc7989453ad68babbb9cda6ec3
++
++[thermal bluetooth]
++vendor/lib/libdsutils.so:vendor/lib/libdsutils.so|fb677177879b62f4cc69dc7723e18c526cce32ffd5dd9b4d63c34e4c9c6ab7ee
++vendor/lib/libidl.so:vendor/lib/libidl.so|0daee1ccdbd01899c10ed30c6adbd2ae8bbda89475a3cf9fb49755d24d7c5464
++vendor/lib/libmdmdetect.so:vendor/lib/libmdmdetect.so|f4aff0a771c46d5ae2cc06174ea3e62e426ee30f0fa3d4ca08915b480cd9eb09
++vendor/lib/libqmi_client_qmux.so:vendor/lib/libqmi_client_qmux.so|68d708ce1e4507398f5186d6b611afd2c471dd09abf04c2f50905e9aee8c558a
++vendor/lib/libqmiservices.so:vendor/lib/libqmiservices.so|71221e69228f29d35f875100debd10f748ac1e9049246b05c02490e8007a0aff
++
++[audio thermal]
+ vendor/lib/libqmi_common_so.so:vendor/lib/libqmi_common_so.so|d25aefa8f62b75e90eacd2efb4b69cd27fe0c373e70bf5cd2e4525dffaffcde2
+ vendor/lib/libqmi_encdec.so:vendor/lib/libqmi_encdec.so|6f0d5dd5ca131e4cef8deb28493170ad12b870d7864895f934fe9c7a0375853f
+ vendor/lib/libsmemlog.so:vendor/lib/libsmemlog.so|88345cfb164ded35b244a2dac0cb114d362848fae43dd36013545ba5853051a5
+@@ -53,12 +62,7 @@ etc/acdbdata/MTP/MTP_Speaker_cal.acdb:system/etc/acdbdata/MTP/MTP_Speaker_cal.ac
+ 
+ [thermal]
+ vendor/bin/thermal-engine:vendor/bin/thermal-engine|999f92b718b653039332438d726ff1612ed587c0b9e70a1c340d00346aac1424
+-vendor/lib/libdsutils.so:vendor/lib/libdsutils.so|fb677177879b62f4cc69dc7723e18c526cce32ffd5dd9b4d63c34e4c9c6ab7ee
+-vendor/lib/libidl.so:vendor/lib/libidl.so|0daee1ccdbd01899c10ed30c6adbd2ae8bbda89475a3cf9fb49755d24d7c5464
+-vendor/lib/libmdmdetect.so:vendor/lib/libmdmdetect.so|f4aff0a771c46d5ae2cc06174ea3e62e426ee30f0fa3d4ca08915b480cd9eb09
+ vendor/lib/libqmi_cci.so:vendor/lib/libqmi_cci.so|90096c972774b0893c9bc96dc18d87f2cd37f63aebdea96bedda171d545d8f8c
+-vendor/lib/libqmi_client_qmux.so:vendor/lib/libqmi_client_qmux.so|68d708ce1e4507398f5186d6b611afd2c471dd09abf04c2f50905e9aee8c558a
+-vendor/lib/libqmiservices.so:vendor/lib/libqmiservices.so|71221e69228f29d35f875100debd10f748ac1e9049246b05c02490e8007a0aff
+ vendor/lib/libthermalioctl.so:vendor/lib/libthermalioctl.so|1dc99c12cb315de1fda4eeeb3c7ed28d64abb836e687f993fd81bb5062d1a9d0
+ etc/thermal-engine.conf:system/etc/thermal-engine.conf|fb4eb6b87404cbf79c682f56c5c4e56329153546fe200b5c2cdc70d30905c7eb
+ 
+@@ -86,3 +90,17 @@ etc/wifi/WCNSS_qcom_cfg.ini:vendor/firmware/wlan/prima/WCNSS_qcom_cfg.ini|e10e58
+ lib/sensors.native.so:vendor/lib/sensors.native.so|3c189afe7f2bab2128d3adc68c66cf0c116aa622ac2cacd2e6c0dfac8f5d5848
+ vendor/lib/libcalmodule_common.so:vendor/lib/libcalmodule_common.so|b6b45aca647bbcab143f1369a9f3fd5b4025db413bdf5a5854e4135ffa141ae6
+ vendor/lib/libcalmodule_gyroscope.so:vendor/lib/libcalmodule_gyroscope.so|53413c6d2ec6bcaa196b54f4bd211b8ef2ad57aea65ce8c316411fb26f847e1a
++
++[bluetooth]
++bin/hci_qcomm_init:vendor/bin/hci_qcomm_init|e9092f2e9686bd7e133319b0e9de595e0531063a94e531b7a11483390eff4692
++vendor/lib/libbtnv.so:vendor/lib/libbtnv.so|42f1654661074c1b54b37852bdc078972f4f481308cddd4f7444e2e64923abb4
++vendor/lib/libqcci_legacy.so:vendor/lib/libqcci_legacy.so|a9f0679f7bdab331dda208c68d74b8bc23497a12545319f53d1ac64f84ef0a87
++vendor/lib/libqmi.so:vendor/lib/libqmi.so|cd276771752e64e8785013aa0176177caa858c2669dbb88cab4cb860fdb2b132
++
++[video]
++etc/firmware/venus.b00:vendor/firmware/venus.b00|b0e76c95393d41f069ee25b1ee5f5437a4f170d6cefa3abb6fc97e9cdadfb4dd
++etc/firmware/venus.b01:vendor/firmware/venus.b01|0f8d91f284969cd57568d50444561a1bbb19b506f8dae8c796cadb6a68d6ebf3
++etc/firmware/venus.b02:vendor/firmware/venus.b02|f3eb80ba994a99dfbcb13960432da2c0b60a58d4ad66c3b0c49223073946aaef
++etc/firmware/venus.b03:vendor/firmware/venus.b03|edce4d4113e4363a110403dbdddde7b4eedbbcc5f4cbddd17a2a7853f65a481d
++etc/firmware/venus.b04:vendor/firmware/venus.b04|43b09596e1496809aaa964b34c146580f0566c86bc9d7218a1288fd15fb93424
++etc/firmware/venus.mdt:vendor/firmware/venus.mdt|d9a9cf1c207316d7f5c7ec334aeec3f49ce1d2834e19e8da41ac68948c67d35a
+-- 
+2.56.1.windows.1
+

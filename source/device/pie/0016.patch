@@ -1,0 +1,101 @@
+From 223013e75c7ff2b0fc9af8ce309a84bb29c97e4a Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:19:21 -0800
+Subject: [PATCH 16/21] XR6P10: wire speaker and wired headphone playback for
+ the CAF audio build
+
+Match the primary and deep-buffer streams to the SKUK policy, route jack input switches through Android, and include the UI effects referenced by Pie. Leave the software-only product unchanged.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ BoardConfig.mk                                 |  5 +++++
+ README.md                                      | 18 +++++++++++++++++-
+ .../base/core/res/res/values/config.xml        |  4 ++++
+ device.mk                                      | 11 +++++++++++
+ 4 files changed, 37 insertions(+), 1 deletion(-)
+ create mode 100644 audio/overlay/frameworks/base/core/res/res/values/config.xml
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 55223fcac091dc2860eddcbcb8fae0753366d325..432c9e68b7ac3f1c532b182ae2bfa06a186f9d02 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -71,6 +71,11 @@ ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
+ include vendor/vizio/XR6P10/BoardConfigVendor.mk
+ endif
+ 
++ifneq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
++# The primary mix port uses FAST; deep_buffer must remain a separate output.
++AUDIO_USE_LL_AS_PRIMARY_OUTPUT := true
++endif
++
+ ifneq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
+ DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/sensors/manifest.xml
+ BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sensors/sepolicy
+diff --git a/README.md b/README.md
+index 583f168e37bdf6aec5d2d0a90691a01f495b9d98..6f9185e1de09bff4425615fa66626f3c013754ff 100644
+--- a/README.md
++++ b/README.md
+@@ -114,6 +114,22 @@ image must contain the Wi-Fi feature XML, HIDL service and manifest,
+ `WCNSS_qcom_wlan_nv.bin` and `WCNSS_wlan_dictionary.dat` as links to
+ the tablet's own read-only `/persist`, not copied calibration data.
+ 
++### Speakers and wired headphones
++
++Add `audio` to `XR6P10_VENDOR_FEATURES` (for example, `gpu wlan sensors audio`).
++Use the vendor tree with the early-boot DSP loader and the kernel with
++Vizio's `Speaker HP Switch` mixer control. Both P-series DTBs select the
++`modem` firmware image for audio, even on this Wi-Fi-only tablet.
++
++Pie uses the 2.0 audio and effects factories with `audio.primary.msm8916`,
++the stock SKUK mixer and MTP calibration. An initial 4.0 lookup failure
++is expected if the 2.0 factories then register. The primary output uses
++the low-latency path; deep-buffer playback uses a separate stream.
++The headset jack reports Linux input switches, not an `h2w` switch.
++Verify `msm8939-snd-card-skuk` in `/proc/asound/cards`, then check at
++low volume that inserting headphones diverts audio from the speakers and
++unplugging restores them. No microphone or low-latency feature is declared.
++
+ ### Rotation and double-tap wake
+ 
+ For the sensor-capable vendor tree and matching MPU6500/FT5x06 kernel,
+@@ -235,7 +251,7 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | Input | The P-series DT describes a FocalTech FT5446DQS at I2C address `0x38` with five contacts. The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+ | Display | 1080 x 1920, 400 dpi. Adreno EGL and the CAF display HALs reached Home with the MDP symlink permission. The OpenGL HWUI pipeline restored launcher icons in a runtime test; frame pacing still needs validation. |
+ | Wi-Fi | Advertised only with `wlan`. Pronto is built into the Pie kernel; do not load the stock module. The HAL selects station or AP mode through `/sys/module/wlan/parameters/fwpath`. Verify firmware startup, scanning and association on hardware. |
+-| Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
++| Audio | The generic primary HAL has no physical output. The optional `audio` configuration targets speakers and the wired jack; verify both routes on hardware. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+ | Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 support is optional. TMD27713 light/proximity and Bluetooth are not integrated. |
+ 
+diff --git a/audio/overlay/frameworks/base/core/res/res/values/config.xml b/audio/overlay/frameworks/base/core/res/res/values/config.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..83ae4fbbca49f6e679e5740b5262ea79257744c6
+--- /dev/null
++++ b/audio/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_useDevInputEventForAudioJack">true</bool>
++</resources>
+diff --git a/device.mk b/device.mk
+index c4799078f3424e7b50664556f324e210945082b0..d3ef9928a500a6144f6ef0752b756b5079e1492e 100644
+--- a/device.mk
++++ b/device.mk
+@@ -116,6 +116,17 @@ ifeq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
+ PRODUCT_PACKAGES += audio.primary.default
+ PRODUCT_COPY_FILES += \
+     $(audio_config)/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
++else
++DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/audio/overlay
++PRODUCT_COPY_FILES += \
++    frameworks/native/data/etc/android.hardware.audio.output.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.audio.output.xml
++
++audio_effects := frameworks/base/data/sounds/effects/ogg
++PRODUCT_COPY_FILES += \
++    $(foreach sound,Effect_Tick KeypressStandard KeypressSpacebar KeypressDelete KeypressReturn KeypressInvalid Lock Unlock Trusted,\
++        $(audio_effects)/$(sound)_48k.ogg:system/media/audio/ui/$(sound).ogg) \
++    $(foreach sound,ChargingStarted WirelessChargingStarted LowBattery Dock Undock,\
++        $(audio_effects)/$(sound).ogg:system/media/audio/ui/$(sound).ogg)
+ endif
+ 
+ PRODUCT_COPY_FILES += \

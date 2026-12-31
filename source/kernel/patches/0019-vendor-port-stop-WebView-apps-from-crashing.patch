@@ -1,0 +1,43 @@
+From 84423b6e51c54b768099de6d12c7eed643badd12 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:01:36 -0800
+Subject: [PATCH 19/37] vendor-port: stop WebView apps from crashing
+
+gralloc keeps /dev/ion open in zygote. webview_zygote inherits it, and on
+each fork Android stats the file and opens it again. Both were denied, so
+the browser and every other WebView app crashed.
+
+Not run on the tablet yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/extractor/src/main.rs          | 1 +
+ vendor-port/sepolicy/gpu/webview_zygote.te | 4 ++++
+ 2 files changed, 5 insertions(+)
+ create mode 100644 vendor-port/sepolicy/gpu/webview_zygote.te
+
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index 0ce822cc60405ad888b581e4b82b440356294744..a236a5b44ca3f8736dd327d0b2fb3f5366f01796 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -63,6 +63,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "sepolicy/gpu/service.te",
+     "sepolicy/gpu/service_contexts",
+     "sepolicy/gpu/surfaceflinger.te",
++    "sepolicy/gpu/webview_zygote.te",
+     "sepolicy/thermal/device.te",
+     "sepolicy/thermal/file.te",
+     "sepolicy/thermal/file_contexts",
+diff --git a/vendor-port/sepolicy/gpu/webview_zygote.te b/vendor-port/sepolicy/gpu/webview_zygote.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..318623681ee6a1b210d951fac125254ecd967525
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/webview_zygote.te
+@@ -0,0 +1,4 @@
++# Zygote preloads gralloc, which keeps /dev/ion open, and webview_zygote inherits
++# the file. On each fork Android checks it and opens it again by path; if either
++# fails, webview_zygote aborts and every WebView app crashes.
++allow webview_zygote ion_device:chr_file { getattr open read };
+-- 
+2.56.1.windows.1
+

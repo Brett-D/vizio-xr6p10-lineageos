@@ -1,0 +1,729 @@
+From 3ffe85cc6dee02266169c15905ffacb36cbe2ef1 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:04:50 -0800
+Subject: [PATCH 09/37] kernel-port: fix the MPU6500 supply and add double-tap
+ to wake
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  14 +-
+ ...-run-the-MPU6500-from-a-1.8-V-supply.patch | 109 ++++
+ ...5x06-wake-the-XR6P10-on-a-double-tap.patch | 510 ++++++++++++++++++
+ kernel-port/xr6p10_pie.config                 |   3 +
+ vendor-port/README.md                         |   3 +-
+ vendor-port/init/cpu.rc                       |   5 -
+ 6 files changed, 635 insertions(+), 9 deletions(-)
+ create mode 100644 kernel-port/patches/0005-input-mpu6050-run-the-MPU6500-from-a-1.8-V-supply.patch
+ create mode 100644 kernel-port/patches/0006-input-ft5x06-wake-the-XR6P10-on-a-double-tap.patch
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index e60c7a1fdf07c699a765c6a78f918ff6cdb8f965..8b7bcb5202bfb933ea1cb273cfc4fd9a7a033a72 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,8 +5,8 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-**Never booted on a tablet.** Everything below was checked by building and by
+-reading the stock images.
++Android 9 boots on the tablet with patches 1-3. Patches 4-6 have been built but
++not yet run on it.
+ 
+ | | |
+ |---|---|
+@@ -43,6 +43,13 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+    the LG set when the bootloader reports LG, as the stock kernel does.
+ 4. Battery: accept the six current rows in the tablet's battery table. With room
+    for four, the gauge fails to start and the charge level stays at 50%.
++5. Motion sensor: run the MPU6500 from the tablet's fixed 1.8 V supply, as stock
++   does, and use the input names the stock sensor library looks for. The driver
++   asked for at least 2.5 V and failed to start.
++6. Touchscreen: wake on a double tap. Off until `1` is written to
++   `/sys/class/gesture/gesture_ft5x06/enable` with the screen on. A double tap
++   sends `KEY_WAKEUP` from `ft5x06_ts`. If the touch firmware rejects the mode, the
++   log says `double-tap wake unavailable` and the touchscreen turns off as usual.
+ 
+ ## Notes for the first boot
+ 
+@@ -64,6 +71,9 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ ## Known gaps
+ 
+ - There is no 3.10 driver for the TMD27713 light/proximity sensor.
++- Lift to wake does not work. Stock sets up the MPU6500's motion interrupt
++  (GPIO 115) even though the device tree has no `invn,use-interrupt`. This
++  driver polls instead, so `MPU6500-accel/enable_wakeup` returns an error.
+ - The device tree has two SoC revisions (0 and 3.0). Both are appended, because
+   the tablet's revision is unknown.
+ 
+diff --git a/kernel-port/patches/0005-input-mpu6050-run-the-MPU6500-from-a-1.8-V-supply.patch b/kernel-port/patches/0005-input-mpu6050-run-the-MPU6500-from-a-1.8-V-supply.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..4676b55986b28d73554a35f63277f19feee23e96
+--- /dev/null
++++ b/kernel-port/patches/0005-input-mpu6050-run-the-MPU6500-from-a-1.8-V-supply.patch
+@@ -0,0 +1,109 @@
++From f8331aea18591287f60dc3a80e19b2e2f9ec25ee Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 11:56:39 -0800
++Subject: [PATCH] input: mpu6050: run the MPU6500 from a 1.8 V supply
++
++The Vizio XR6P10 feeds its MPU6500 from pm8916 l6, a fixed 1.8 V rail.
++The driver always asked for at least 2.5 V, the MPU6050's minimum, so
++the regulator refused and the probe failed with -22.
++
++Ask for the MPU6500's own minimum, 1.71 V, as the stock kernel does. The
++rail is not changed, and the MPU6050 keeps its old limit.
++
++Also give the MPU6500 the names the stock kernel uses. The stock sensor
++HAL looks for an input device called "accelerometer".
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/input/misc/mpu6050.c | 19 +++++++++++++++----
++ 1 file changed, 15 insertions(+), 4 deletions(-)
++
++diff --git a/drivers/input/misc/mpu6050.c b/drivers/input/misc/mpu6050.c
++index b456ed68..c9c87ae1 100644
++--- a/drivers/input/misc/mpu6050.c
+++++ b/drivers/input/misc/mpu6050.c
++@@ -40,6 +40,8 @@
++ /*VDD 2.375V-3.46V VLOGIC 1.8V +-5%*/
++ #define MPU6050_VDD_MIN_UV	2500000
++ #define MPU6050_VDD_MAX_UV	3400000
+++/* The MPU6500 also runs from 1.8V: VDD 1.71V-3.45V */
+++#define MPU6500_VDD_MIN_UV	1710000
++ #define MPU6050_VLOGIC_MIN_UV	1800000
++ #define MPU6050_VLOGIC_MAX_UV	1800000
++ #define MPU6050_VI2C_MIN_UV	1750000
++@@ -69,6 +71,7 @@
++ 
++ #define MPU6050_DEV_NAME_ACCEL	"MPU6050-accel"
++ #define MPU6050_DEV_NAME_GYRO	"gyroscope"
+++#define MPU6500_DEV_NAME_ACCEL	"accelerometer"
++ 
++ #define MPU6050_PINCTRL_DEFAULT	"mpu_default"
++ #define MPU6050_PINCTRL_SUSPEND	"mpu_sleep"
++@@ -440,7 +443,7 @@ static int mpu6050_power_ctl(struct mpu6050_sensor *sensor, bool on)
++ 	return rc;
++ }
++ 
++-static int mpu6050_power_init(struct mpu6050_sensor *sensor)
+++static int mpu6050_power_init(struct mpu6050_sensor *sensor, int vdd_min_uv)
++ {
++ 	int ret = 0;
++ 
++@@ -453,7 +456,7 @@ static int mpu6050_power_init(struct mpu6050_sensor *sensor)
++ 	}
++ 
++ 	if (regulator_count_voltages(sensor->vdd) > 0) {
++-		ret = regulator_set_voltage(sensor->vdd, MPU6050_VDD_MIN_UV,
+++		ret = regulator_set_voltage(sensor->vdd, vdd_min_uv,
++ 					   MPU6050_VDD_MAX_UV);
++ 		if (ret) {
++ 			dev_err(&sensor->client->dev,
++@@ -2947,6 +2950,7 @@ static int mpu6050_probe(struct i2c_client *client,
++ {
++ 	struct mpu6050_sensor *sensor;
++ 	struct mpu6050_platform_data *pdata;
+++	bool is_mpu6500 = !strcmp(id->name, "mpu6500");
++ 	int ret;
++ 
++ 	ret = i2c_check_functionality(client->adapter,
++@@ -3007,7 +3011,8 @@ static int mpu6050_probe(struct i2c_client *client,
++ 		ret = gpio_request(sensor->enable_gpio, "MPU_EN_PM");
++ 		gpio_direction_output(sensor->enable_gpio, 0);
++ 	}
++-	ret = mpu6050_power_init(sensor);
+++	ret = mpu6050_power_init(sensor, is_mpu6500 ?
+++			MPU6500_VDD_MIN_UV : MPU6050_VDD_MIN_UV);
++ 	if (ret) {
++ 		dev_err(&client->dev, "Failed to init regulator\n");
++ 		goto err_free_enable_gpio;
++@@ -3061,7 +3066,9 @@ static int mpu6050_probe(struct i2c_client *client,
++ 		goto err_power_off_device;
++ 	}
++ 
++-	sensor->accel_dev->name = MPU6050_DEV_NAME_ACCEL;
+++	/* The MPU6500 sensor HAL looks for these names */
+++	sensor->accel_dev->name = is_mpu6500 ?
+++			MPU6500_DEV_NAME_ACCEL : MPU6050_DEV_NAME_ACCEL;
++ 	sensor->gyro_dev->name = MPU6050_DEV_NAME_GYRO;
++ 	sensor->accel_dev->id.bustype = BUS_I2C;
++ 	sensor->gyro_dev->id.bustype = BUS_I2C;
++@@ -3183,6 +3190,8 @@ static int mpu6050_probe(struct i2c_client *client,
++ 	}
++ 
++ 	sensor->accel_cdev = mpu6050_acc_cdev;
+++	if (is_mpu6500)
+++		sensor->accel_cdev.name = "MPU6500-accel";
++ 	sensor->accel_cdev.delay_msec = sensor->accel_poll_ms;
++ 	sensor->accel_cdev.sensors_enable = mpu6050_accel_cdev_enable;
++ 	sensor->accel_cdev.sensors_poll_delay = mpu6050_accel_cdev_poll_delay;
++@@ -3208,6 +3217,8 @@ static int mpu6050_probe(struct i2c_client *client,
++ 	}
++ 
++ 	sensor->gyro_cdev = mpu6050_gyro_cdev;
+++	if (is_mpu6500)
+++		sensor->gyro_cdev.name = "MPU6500-gyro";
++ 	sensor->gyro_cdev.delay_msec = sensor->gyro_poll_ms;
++ 	sensor->gyro_cdev.sensors_enable = mpu6050_gyro_cdev_enable;
++ 	sensor->gyro_cdev.sensors_poll_delay = mpu6050_gyro_cdev_poll_delay;
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0006-input-ft5x06-wake-the-XR6P10-on-a-double-tap.patch b/kernel-port/patches/0006-input-ft5x06-wake-the-XR6P10-on-a-double-tap.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..430e9dee3d872117f5efb8bc747b2cc94095aa68
+--- /dev/null
++++ b/kernel-port/patches/0006-input-ft5x06-wake-the-XR6P10-on-a-double-tap.patch
+@@ -0,0 +1,510 @@
++From 0b26c9ff056a717f9c69af6816a4ecdf65ffc34c Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 12:02:13 -0800
++Subject: [PATCH] input: ft5x06: wake the XR6P10 on a double tap
++
++With gesture mode on, the driver reported a double tap as touches in a
++slot that does not exist, so Android never woke. Report KEY_WAKEUP and
++ignore the other gestures.
++
++Set the mask registers that FocalTech's own driver sets for chip 0x54,
++and read the mode back. If the firmware rejects it, power the touch
++controller off as before. Release held touches on suspend and reset on
++resume. Only treat interrupts as gestures while suspended in gesture
++mode.
++
++Drop the pocket control, which unbalances the wake IRQ. The Vizio
++device trees lack focaltech,gesture-support, so match the touch name.
++The feature stays off until userspace writes 1 to enable.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/input/touchscreen/ft5x06_ts.c | 332 ++++++++++----------------
++ include/linux/input/ft5x06_ts.h       |   2 +-
++ 2 files changed, 126 insertions(+), 208 deletions(-)
++
++diff --git a/drivers/input/touchscreen/ft5x06_ts.c b/drivers/input/touchscreen/ft5x06_ts.c
++index 0e74a940..ee11ee67 100755
++--- a/drivers/input/touchscreen/ft5x06_ts.c
+++++ b/drivers/input/touchscreen/ft5x06_ts.c
++@@ -92,18 +92,14 @@
++ #define FT_REG_GESTURE_OUTPUT	0xD3
++ 
++ /* gesture register bits*/
++-#define FT_GESTURE_DOUBLECLICK_COORD_X		100
++-#define FT_GESTURE_DOUBLECLICK_COORD_Y		100
++ #define FT_GESTURE_WAKEUP_TIMEOUT		500
++-#define FT_GESTURE_DEFAULT_TRACKING_ID		0x0A
++ #define FT_GESTURE_DOUBLECLICK_ID		0x24
++-#define FT_GESTURE_POINTER_NUM_MAX		128
++-#define FT_GESTURE_POINTER_SIZEOF		4
++ #define FT_GESTURE_ID_FLAG_SIZE			1
++ #define FT_GESTURE_POINTER_NUM_FLAG_SIZE	1
++ /* 6 bytes are taken to mark which gesture is supported in firmware */
++ #define FT_GESTURE_SET_FLAG_SIZE		6
++-#define I2C_TRANSFER_MAX_BYTE			255
+++#define FT_GESTURE_READ_RETRIES		10
+++#define FT_GESTURE_RETRY_MS		20
++ #define FT_GESTURE_DATA_HEADER	(FT_GESTURE_ID_FLAG_SIZE + \
++ 				FT_GESTURE_POINTER_NUM_FLAG_SIZE + \
++ 				FT_GESTURE_SET_FLAG_SIZE)
++@@ -493,158 +489,63 @@ static DEVICE_ATTR(enable, 0664,
++ 		ft5x06_gesture_enable_to_set_show,
++ 		ft5x06_gesture_enable_to_set_store);
++ 
++-static int ft5x06_entry_pocket(struct device *dev)
+++static bool ft5x06_gesture_arm(struct ft5x06_ts_data *data)
++ {
++-	return ft5x06_ts_stop(dev);
++-}
++-
++-static int ft5x06_leave_pocket(struct device *dev)
++-{
++-	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
++-	int err;
++-
++-	ft5x06_ts_start(dev);
++-	ft5x0x_write_reg(data->client, FT_REG_GESTURE_ENABLE, 1);
++-	err = enable_irq_wake(data->client->irq);
++-	if (err)
++-		dev_err(&data->client->dev,
++-			"%s: set_irq_wake failed\n", __func__);
++-	data->suspended = true;
++-
++-	return err;
++-}
++-
++-static ssize_t gesture_in_pocket_mode_show(struct device *dev,
++-				struct device_attribute *attr, char *buf)
++-{
++-	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
++-
++-	return scnprintf(buf, PAGE_SIZE, "%d\n",
++-			data->gesture_pdata->in_pocket);
++-}
++-
++-static ssize_t gesture_in_pocket_mode_store(struct device *dev,
++-				struct device_attribute *attr,
++-				const char *buf, size_t size)
++-{
++-	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
++-	unsigned long value = 0;
++-	int ret;
++-
++-	ret = kstrtoul(buf, 16, &value);
++-	if (ret < 0) {
++-		dev_err(dev, "%s:kstrtoul failed, ret=0x%x\n",
++-			__func__, ret);
++-		return ret;
++-	}
++-
++-	if (1 == value && data->gesture_pdata->in_pocket == 0) {
++-		data->gesture_pdata->in_pocket = 1;
++-		ft5x06_entry_pocket(dev);
++-	} else if (0 == value && data->gesture_pdata->in_pocket == 1) {
++-		ft5x06_leave_pocket(dev);
++-		data->gesture_pdata->in_pocket = 0;
++-	}
++-	return size;
++-}
+++	/* FocalTech's own driver sets these gesture masks for this chip. */
+++	static const u8 masks[] = { 0xD1, 0xD2, 0xD5, 0xD6, 0xD7, 0xD8 };
+++	struct i2c_client *client = data->client;
+++	u8 active = 0;
+++	int i;
++ 
++-static DEVICE_ATTR(pocket, 0664,
++-		gesture_in_pocket_mode_show,
++-		gesture_in_pocket_mode_store);
+++	if (ft5x0x_write_reg(client, FT_REG_GESTURE_ENABLE, 1) < 0)
+++		return false;
+++	for (i = 0; i < ARRAY_SIZE(masks); i++)
+++		if (ft5x0x_write_reg(client, masks[i], 0xFF) < 0)
+++			return false;
++ 
++-static int ft5x06_report_gesture_doubleclick(struct input_dev *ip_dev)
++-{
++-	int i;
++-	for (i = 0; i < 2; i++) {
++-		input_mt_slot(ip_dev, FT_GESTURE_DEFAULT_TRACKING_ID);
++-		input_mt_report_slot_state(ip_dev, MT_TOOL_FINGER, 1);
++-		input_report_abs(ip_dev, ABS_MT_POSITION_X,
++-					FT_GESTURE_DOUBLECLICK_COORD_X);
++-		input_report_abs(ip_dev, ABS_MT_POSITION_Y,
++-					FT_GESTURE_DOUBLECLICK_COORD_Y);
++-		input_mt_report_pointer_emulation(ip_dev, false);
++-		input_sync(ip_dev);
++-		input_mt_slot(ip_dev, FT_GESTURE_DEFAULT_TRACKING_ID);
++-		input_mt_report_slot_state(ip_dev, MT_TOOL_FINGER, 0);
++-		input_mt_report_pointer_emulation(ip_dev, false);
++-		input_sync(ip_dev);
++-	}
++-	return 0;
+++	if (ft5x0x_read_reg(client, FT_REG_GESTURE_ENABLE, &active) < 0)
+++		return false;
+++	return active == 1;
++ }
++ 
++-static int ft5x06_report_gesture(struct i2c_client *i2c_client,
++-		struct input_dev *ip_dev)
+++static void ft5x06_report_gesture(struct ft5x06_ts_data *data)
++ {
++-	int i, temp, gesture_data_size;
++-	int gesture_coord_x, gesture_coord_y;
++-	int ret = -1;
++-	short pointnum = 0;
++-	unsigned char buf[FT_GESTURE_POINTER_NUM_MAX *
++-			FT_GESTURE_POINTER_SIZEOF + FT_GESTURE_DATA_HEADER];
++-
++-	buf[0] = FT_REG_GESTURE_OUTPUT;
++-	ret = ft5x06_i2c_read(i2c_client, buf, 1,
++-				buf, FT_GESTURE_DATA_HEADER);
++-	if (ret < 0) {
++-		dev_err(&i2c_client->dev, "%s read touchdata failed.\n",
++-			__func__);
++-		return ret;
++-	}
++-
++-	/* FW support doubleclick */
++-	if (FT_GESTURE_DOUBLECLICK_ID == buf[0]) {
++-		ft5x06_report_gesture_doubleclick(ip_dev);
++-		return 0;
+++	struct i2c_client *client = data->client;
+++	u8 buf[FT_GESTURE_DATA_HEADER];
+++	u8 reg = FT_REG_GESTURE_OUTPUT;
+++	int i, ret = -EIO;
+++
+++	/* The I2C controller may still be resuming. */
+++	for (i = 0; i < FT_GESTURE_READ_RETRIES; i++) {
+++		ret = ft5x06_i2c_read(client, &reg, 1, buf, sizeof(buf));
+++		if (ret >= 0)
+++			break;
+++		msleep(FT_GESTURE_RETRY_MS);
++ 	}
++-
++-	pointnum = (short)(buf[1]) & 0xff;
++-	gesture_data_size = pointnum * FT_GESTURE_POINTER_SIZEOF +
++-			FT_GESTURE_DATA_HEADER;
++-	buf[0] = FT_REG_GESTURE_OUTPUT;
++-	temp = gesture_data_size / I2C_TRANSFER_MAX_BYTE;
++-	for (i = 0; i < temp; i++)
++-		ret = ft5x06_i2c_read(i2c_client, buf, ((i == 0) ? 1 : 0),
++-			buf + I2C_TRANSFER_MAX_BYTE * i, I2C_TRANSFER_MAX_BYTE);
++-	ret = ft5x06_i2c_read(i2c_client, buf, ((temp == 0) ? 1 : 0),
++-			buf + I2C_TRANSFER_MAX_BYTE * temp,
++-			gesture_data_size - I2C_TRANSFER_MAX_BYTE * temp);
++ 	if (ret < 0) {
++-		dev_err(&i2c_client->dev, "%s read touchdata failed.\n",
++-			__func__);
++-		return ret;
+++		dev_err(&client->dev, "gesture read failed\n");
+++		return;
++ 	}
++ 
++-	for (i = 0; i < pointnum; i++) {
++-		gesture_coord_x = (((s16) buf[FT_GESTURE_DATA_HEADER +
++-				(FT_GESTURE_POINTER_SIZEOF * i)]) & 0x0F) << 8 |
++-				(((s16) buf[FT_GESTURE_DATA_HEADER + 1 +
++-				(FT_GESTURE_POINTER_SIZEOF * i)]) & 0xFF);
++-		gesture_coord_y = (((s16) buf[FT_GESTURE_DATA_HEADER + 2 +
++-				(FT_GESTURE_POINTER_SIZEOF * i)]) & 0x0F) << 8 |
++-				(((s16) buf[FT_GESTURE_DATA_HEADER + 3 +
++-				(FT_GESTURE_POINTER_SIZEOF * i)]) & 0xFF);
++-		input_mt_slot(ip_dev, FT_GESTURE_DEFAULT_TRACKING_ID);
++-		input_mt_report_slot_state(ip_dev, MT_TOOL_FINGER, 1);
++-		input_report_abs(ip_dev, ABS_MT_POSITION_X, gesture_coord_x);
++-		input_report_abs(ip_dev, ABS_MT_POSITION_Y, gesture_coord_y);
++-		input_mt_report_pointer_emulation(ip_dev, false);
++-		input_sync(ip_dev);
++-	}
++-	input_mt_slot(ip_dev, FT_GESTURE_DEFAULT_TRACKING_ID);
++-	input_mt_report_slot_state(ip_dev, MT_TOOL_FINGER, 0);
++-	input_mt_report_pointer_emulation(ip_dev, false);
++-	input_sync(ip_dev);
+++	dev_dbg(&client->dev, "gesture 0x%x\n", buf[0]);
+++	if (buf[0] != FT_GESTURE_DOUBLECLICK_ID)
+++		return;
++ 
++-	return 0;
+++	input_report_key(data->input_dev, KEY_WAKEUP, 1);
+++	input_sync(data->input_dev);
+++	input_report_key(data->input_dev, KEY_WAKEUP, 0);
+++	input_sync(data->input_dev);
++ }
++ #else
++-static DEVICE_ATTR(pocket, 0664, NULL, NULL);
++ static DEVICE_ATTR(enable, 0664, NULL, NULL);
++ 
++-static int ft5x06_report_gesture(struct i2c_client *i2c_client,
++-		struct input_dev *ip_dev)
+++static bool ft5x06_gesture_arm(struct ft5x06_ts_data *data)
+++{
+++	return false;
+++}
+++
+++static void ft5x06_report_gesture(struct ft5x06_ts_data *data)
++ {
++-	return 0;
++ }
++ #endif
++ 
++@@ -691,7 +592,7 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
++ 	struct input_dev *ip_dev;
++ 	int rc, i;
++ 	u32 id, x, y, status, num_touches;
++-	u8 reg, *buf, gesture_is_active;
+++	u8 reg, *buf;
++ 	bool update_input = false;
++ 
++ 	if (!data) {
++@@ -720,15 +621,11 @@ static irqreturn_t ft5x06_ts_interrupt(int irq, void *dev_id)
++ 			return IRQ_HANDLED;
++ 	}
++ 
++-	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support) {
++-		ft5x0x_read_reg(data->client, FT_REG_GESTURE_ENABLE,
++-					&gesture_is_active);
++-		if (gesture_is_active) {
++-			pm_wakeup_event(&(data->client->dev),
++-					FT_GESTURE_WAKEUP_TIMEOUT);
++-			ft5x06_report_gesture(data->client, ip_dev);
++-			return IRQ_HANDLED;
++-		}
+++	if (ft5x06_gesture_support_enabled() && data->suspended &&
+++		data->gesture_pdata && data->gesture_pdata->armed) {
+++		pm_wakeup_event(&data->client->dev, FT_GESTURE_WAKEUP_TIMEOUT);
+++		ft5x06_report_gesture(data);
+++		return IRQ_HANDLED;
++ 	}
++ 
++ 	/*
++@@ -1087,21 +984,27 @@ err_gpio_configuration:
++ 	return err;
++ }
++ 
++-static int ft5x06_ts_stop(struct device *dev)
+++static void ft5x06_release_touches(struct ft5x06_ts_data *data)
++ {
++-	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
++-	char txbuf[2];
++-	int i, err;
++-
++-	disable_irq(data->client->irq);
+++	int i;
++ 
++-	/* release all touches */
++ 	for (i = 0; i < data->pdata->num_max_touches; i++) {
++ 		input_mt_slot(data->input_dev, i);
++ 		input_mt_report_slot_state(data->input_dev, MT_TOOL_FINGER, 0);
++ 	}
++ 	input_mt_report_pointer_emulation(data->input_dev, false);
++ 	input_sync(data->input_dev);
+++}
+++
+++static int ft5x06_ts_stop(struct device *dev)
+++{
+++	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
+++	char txbuf[2];
+++	int err;
+++
+++	disable_irq(data->client->irq);
+++
+++	ft5x06_release_touches(data);
++ 
++ 	if (gpio_is_valid(data->pdata->reset_gpio)) {
++ 		txbuf[0] = FT_REG_PMODE;
++@@ -1167,6 +1070,55 @@ pwr_off_fail:
++ 	return err;
++ }
++ 
+++static bool ft5x06_gesture_suspend(struct ft5x06_ts_data *data)
+++{
+++	struct i2c_client *client = data->client;
+++	bool armed;
+++
+++	disable_irq(client->irq);
+++	ft5x06_release_touches(data);
+++
+++	armed = ft5x06_gesture_arm(data);
+++	if (armed && enable_irq_wake(client->irq)) {
+++		dev_err(&client->dev, "%s: set_irq_wake failed\n", __func__);
+++		armed = false;
+++	}
+++	if (armed) {
+++		data->gesture_pdata->armed = true;
+++		data->suspended = true;
+++	} else {
+++		dev_err(&client->dev, "double-tap wake unavailable\n");
+++		ft5x0x_write_reg(client, FT_REG_GESTURE_ENABLE, 0);
+++	}
+++
+++	enable_irq(client->irq);
+++	return armed;
+++}
+++
+++static void ft5x06_gesture_resume(struct ft5x06_ts_data *data)
+++{
+++	struct i2c_client *client = data->client;
+++
+++	disable_irq(client->irq);
+++	if (disable_irq_wake(client->irq))
+++		dev_err(&client->dev, "%s: disable_irq_wake failed\n",
+++			__func__);
+++
+++	/* A reset is the reliable way back to normal touch reporting. */
+++	if (gpio_is_valid(data->pdata->reset_gpio)) {
+++		gpio_set_value_cansleep(data->pdata->reset_gpio, 0);
+++		msleep(data->pdata->hard_rst_dly);
+++		gpio_set_value_cansleep(data->pdata->reset_gpio, 1);
+++		msleep(data->pdata->soft_rst_dly);
+++	} else {
+++		ft5x0x_write_reg(client, FT_REG_GESTURE_ENABLE, 0);
+++	}
+++
+++	data->gesture_pdata->armed = false;
+++	data->suspended = false;
+++	enable_irq(client->irq);
+++}
+++
++ static int ft5x06_ts_suspend(struct device *dev)
++ {
++ 	struct ft5x06_ts_data *data = dev_get_drvdata(dev);
++@@ -1194,18 +1146,11 @@ static int ft5x06_ts_suspend(struct device *dev)
++ 		return err;
++ 	}
++ 
++-	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support &&
+++	if (ft5x06_gesture_support_enabled() && data->gesture_pdata &&
++ 		device_may_wakeup(dev) &&
++-		data->gesture_pdata->gesture_enable_to_set) {
++-
++-		ft5x0x_write_reg(data->client, FT_REG_GESTURE_ENABLE, 1);
++-		err = enable_irq_wake(data->client->irq);
++-		if (err)
++-			dev_err(&data->client->dev,
++-				"%s: set_irq_wake failed\n", __func__);
++-		data->suspended = true;
++-		return err;
++-	}
+++		data->gesture_pdata->gesture_enable_to_set &&
+++		ft5x06_gesture_suspend(data))
+++		return 0;
++ 
++ 	return ft5x06_ts_stop(dev);
++ }
++@@ -1232,37 +1177,16 @@ static int ft5x06_ts_resume(struct device *dev)
++ 		return err;
++ 	}
++ 
++-	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support &&
++-		device_may_wakeup(dev) &&
++-		!(data->gesture_pdata->in_pocket) &&
++-		data->gesture_pdata->gesture_enable_to_set) {
++-
++-		ft5x0x_write_reg(data->client, FT_REG_GESTURE_ENABLE, 0);
++-		err = disable_irq_wake(data->client->irq);
++-		if (err)
++-			dev_err(dev, "%s: disable_irq_wake failed\n",
++-				__func__);
++-		data->suspended = false;
++-		return err;
+++	if (ft5x06_gesture_support_enabled() && data->gesture_pdata &&
+++		data->gesture_pdata->armed) {
+++		ft5x06_gesture_resume(data);
+++		return 0;
++ 	}
++ 
++ 	err = ft5x06_ts_start(dev);
++ 	if (err < 0)
++ 		return err;
++ 
++-	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support &&
++-		device_may_wakeup(dev) &&
++-		data->gesture_pdata->in_pocket &&
++-		data->gesture_pdata->gesture_enable_to_set) {
++-
++-		ft5x0x_write_reg(data->client, FT_REG_GESTURE_ENABLE, 0);
++-		err = disable_irq_wake(data->client->irq);
++-		if (err)
++-			dev_err(dev, "%s: disable_irq_wake failed\n",
++-				__func__);
++-		data->suspended = false;
++-		data->gesture_pdata->in_pocket = 0;
++-	}
++ 	return 0;
++ }
++ 
++@@ -2071,6 +1995,9 @@ static int ft5x06_parse_dt(struct device *dev,
++ 
++ 	pdata->gesture_support = of_property_read_bool(np,
++ 						"focaltech,gesture-support");
+++	/* The Vizio XR6P10 device trees lack the property. */
+++	if (pdata->name && !strcmp(pdata->name, "ft5446dqs"))
+++		pdata->gesture_support = true;
++ 
++ 	pdata->resume_in_workqueue = of_property_read_bool(np,
++ 					"focaltech,resume-in-workqueue");
++@@ -2191,6 +2118,8 @@ static int ft5x06_ts_probe(struct i2c_client *client,
++ 	__set_bit(EV_KEY, input_dev->evbit);
++ 	__set_bit(EV_ABS, input_dev->evbit);
++ 	__set_bit(BTN_TOUCH, input_dev->keybit);
+++	if (ft5x06_gesture_support_enabled() && pdata->gesture_support)
+++		__set_bit(KEY_WAKEUP, input_dev->keybit);
++ 	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
++ 
++ 	input_mt_init_slots(input_dev, pdata->num_max_touches, 0);
++@@ -2374,19 +2303,12 @@ static int ft5x06_ts_probe(struct i2c_client *client,
++ 					"sys file creation failed\n");
++ 			goto free_gesture_dev;
++ 		}
++-		err = device_create_file(gesture_pdata->dev,
++-					&dev_attr_pocket);
++-		if (err) {
++-			dev_err(gesture_pdata->dev,
++-					"sys file creation failed\n");
++-			goto free_enable_sys;
++-		}
++ 	}
++ 
++ 	err = device_create_file(&client->dev, &dev_attr_fw_name);
++ 	if (err) {
++ 		dev_err(&client->dev, "sys file creation failed\n");
++-		goto free_pocket_sys;
+++		goto free_enable_sys;
++ 	}
++ 
++ 	err = device_create_file(&client->dev, &dev_attr_update_fw);
++@@ -2498,9 +2420,6 @@ free_update_fw_sys:
++ 	device_remove_file(&client->dev, &dev_attr_update_fw);
++ free_fw_name_sys:
++ 	device_remove_file(&client->dev, &dev_attr_fw_name);
++-free_pocket_sys:
++-	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support)
++-		device_remove_file(&client->dev, &dev_attr_pocket);
++ free_enable_sys:
++ 	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support)
++ 		device_remove_file(&client->dev, &dev_attr_enable);
++@@ -2575,7 +2494,6 @@ static int ft5x06_ts_remove(struct i2c_client *client)
++ 
++ 	if (ft5x06_gesture_support_enabled() && data->pdata->gesture_support) {
++ 		device_init_wakeup(&client->dev, 0);
++-		device_remove_file(&client->dev, &dev_attr_pocket);
++ 		device_remove_file(&client->dev, &dev_attr_enable);
++ 		device_destroy(data->gesture_pdata->gesture_class, 0);
++ 		class_destroy(data->gesture_pdata->gesture_class);
++diff --git a/include/linux/input/ft5x06_ts.h b/include/linux/input/ft5x06_ts.h
++index ec2dd975..f4902c32 100755
++--- a/include/linux/input/ft5x06_ts.h
+++++ b/include/linux/input/ft5x06_ts.h
++@@ -44,7 +44,7 @@ struct ft5x06_psensor_platform_data {
++ 
++ struct ft5x06_gesture_platform_data {
++ 	int gesture_enable_to_set;	/* enable/disable gesture */
++-	int in_pocket;	/* whether in pocket mode or not */
+++	bool armed;	/* suspended with gesture detection on */
++ 	struct device *dev;
++ 	struct class *gesture_class;
++ 	struct ft5x06_ts_data *data;
++-- 
++2.43.0
++
+diff --git a/kernel-port/xr6p10_pie.config b/kernel-port/xr6p10_pie.config
+index 5319be6b59c4442d5c7ca3e2f755b8ed122c9c5a..9a181912060c38e8bf4fa70c6b726211bd63fb3f 100644
+--- a/kernel-port/xr6p10_pie.config
++++ b/kernel-port/xr6p10_pie.config
+@@ -48,3 +48,6 @@ CONFIG_PSTORE_PMSG=y
+ CONFIG_PSTORE_RAM=y
+ # Warm-reset so that log survives a panic or reboot.
+ CONFIG_MSM_PRESERVE_MEM=y
++
++# Double-tap to wake; off until userspace enables it.
++CONFIG_TOUCHSCREEN_FT5X06_GESTURE=y
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 91fcf77ac938333b0b40487702cecf0e84f9e2ae..d38efb7b2e2545a0a69dc84a16aed59fca7649a8 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -55,8 +55,7 @@ only CPU0 and CPU4-7, so this turns on the other three fast cores (CPU1-3) at
+ boot, as stock does from a script. It also replaces the kernel's fixed full-speed
+ governor with stock's `interactive` settings for this chip revision (1.0). It needs no extra SELinux rule from `/vendor`;
+ the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
+-still lower the speed or turn cores off when the tablet is hot. Once Android has
+-started, the file also allows deep CPU idle, which the kernel command line turns off.
++still lower the speed or turn cores off when the tablet is hot.
+ 
+ ## SELinux
+ 
+diff --git a/vendor-port/init/cpu.rc b/vendor-port/init/cpu.rc
+index 737cac267ca20788d4ba4832b0af9645efcdff16..8c845b76002be0ae19b3d1c17a6989a9653ee786 100644
+--- a/vendor-port/init/cpu.rc
++++ b/vendor-port/init/cpu.rc
+@@ -29,8 +29,3 @@ on boot
+     write /sys/devices/system/cpu/cpu1/online 1
+     write /sys/devices/system/cpu/cpu2/online 1
+     write /sys/devices/system/cpu/cpu3/online 1
+-
+-# The kernel command line sets lpm_levels.sleep_disabled=1. Clear it only once
+-# Android is up, so a deep idle fault cannot be mistaken for a boot failure.
+-on property:sys.boot_completed=1
+-    write /sys/module/lpm_levels/parameters/sleep_disabled 0
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,31 @@
+From 0848dd9c5633b1545b9524fafd93b23640f97d8a Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:51:24 -0800
+Subject: [PATCH 17/37] kernel-port: record what works on the tablet
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md | 7 ++++---
+ 1 file changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index f02dfe3f5c4255df8f8a5324525067f07493b10e..158b39b999fee7001e013978751d66ab435d986a 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,9 +5,10 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-Android 9 boots on the tablet with patches 1-8. Wi-Fi, Bluetooth audio, vibration
+-and double-tap wake work. Patches 9-11 fix faults found in that build and have been
+-built but not yet run. The charge limit in `patches/later` is not built by default.
++Android 9 boots on the tablet with patches 1-11. Wi-Fi, Bluetooth audio, speakers,
++vibration, rotation, the light sensor, the battery level and double-tap wake work.
++Headphones, the microphone and running unplugged are not confirmed yet. The charge
++limit in `patches/later` has not been run and is not built by default.
+ 
+ | | |
+ |---|---|
+-- 
+2.56.1.windows.1
+

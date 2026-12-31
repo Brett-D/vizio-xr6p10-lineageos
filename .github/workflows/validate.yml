@@ -1,0 +1,27 @@
+name: Validate public source
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate manifests, licenses and patch replay
+        run: bash tools/validate-publication.sh
+      - name: Package public source and documentation
+        run: |
+          tar -czf xr6p10-public-source.tar.gz \
+            README.md LICENSE NOTICE.md .gitattributes .gitignore .github docs source tools
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xr6p10-public-source
+          path: xr6p10-public-source.tar.gz
+          if-no-files-found: error

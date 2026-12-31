@@ -1,0 +1,192 @@
+From 5b59647aafad3be268a970cd5024e837610a042e Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:31:11 -0800
+Subject: [PATCH 08/21] XR6P10: add an offline ARM32 public library and boot
+ dependency check
+
+Walk the public library list and linked dependencies of zygote, RenderScript and core services using host readelf. Keep this separate from the Android build.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md               |  16 +++++
+ tools/check-preloads.rs | 144 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 160 insertions(+)
+ create mode 100644 tools/check-preloads.rs
+
+diff --git a/README.md b/README.md
+index 17ef374730d52e11f8d66502d443313f8f285850..131083e015c0692c90039aeb7310a4151405736d 100644
+--- a/README.md
++++ b/README.md
+@@ -26,6 +26,22 @@ instead. Never share the build output directory between the two trees.
+ The Lineage product is registered only when its Wi-Fi tablet configuration
+ is present. The Pie recovery target is not TWRP.
+ 
++## Offline boot dependency check
++
++After `m systemimage`, run this from the Lineage root with Rust 1.70+ and
++GNU `readelf`. Pass the product's `system` directory, not the sparse image.
++
++```sh
++rustc --edition=2021 device/vizio/XR6P10/tools/check-preloads.rs -o "$OUT/check-preloads"
++"$OUT/check-preloads" "$OUT/system"
++```
++
++This checks Pie's ARM32 public library list, including `libRS.so`, plus
++zygote, core services and the RenderScript CPU fallback. It follows
++`DT_NEEDED` recursively under `/system/lib` and checks ELF architecture and
++library names without executing target binaries. It does not test runtime
++symbol resolution, optional HALs or the contents of a separately copied image.
++
+ ## Optional hardware builds
+ 
+ The default build does not require a vendor tree. For private hardware
+diff --git a/tools/check-preloads.rs b/tools/check-preloads.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..81b6fd2f6e235a25f3590323c4521dcd68ec5164
+--- /dev/null
++++ b/tools/check-preloads.rs
+@@ -0,0 +1,144 @@
++use std::collections::HashSet;
++use std::env;
++use std::fs;
++use std::path::Path;
++use std::process::Command;
++
++fn library(name: &str) -> Result<String, String> {
++    if name.contains('/') || !name.ends_with(".so") {
++        return Err(format!("invalid library name: {name:?}"));
++    }
++    Ok(format!("lib/{name}"))
++}
++
++fn dependencies(path: &Path) -> Result<Vec<String>, String> {
++    let output = Command::new("readelf")
++        .env("LC_ALL", "C")
++        .args(["-W", "-h", "-d", "-wN"])
++        .arg(path)
++        .output()
++        .map_err(|e| format!("cannot run GNU readelf: {e}"))?;
++    if !output.status.success() {
++        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
++    }
++    let text = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
++    let field = |key| {
++        text.lines()
++            .find_map(|l| l.trim().strip_prefix(key).map(str::trim))
++    };
++    if field("Class:") != Some("ELF32")
++        || field("Machine:") != Some("ARM")
++        || !field("Data:")
++            .unwrap_or_default()
++            .ends_with("little endian")
++    {
++        return Err("expected little-endian ELF32 ARM".into());
++    }
++
++    let mut soname = None;
++    let mut needed = Vec::new();
++    for line in text.lines() {
++        if !line.contains("(NEEDED)") && !line.contains("(SONAME)") {
++            continue;
++        }
++        let name = line
++            .split_once('[')
++            .and_then(|(_, s)| s.strip_suffix(']'))
++            .ok_or_else(|| format!("malformed dynamic entry: {line}"))?;
++        if line.contains("(SONAME)") {
++            soname = Some(name);
++        } else {
++            needed.push(library(name)?);
++        }
++    }
++    if path.extension().is_some_and(|ext| ext == "so")
++        && soname != path.file_name().and_then(|n| n.to_str())
++    {
++        return Err(format!("missing or mismatched DT_SONAME: {soname:?}"));
++    }
++    Ok(needed)
++}
++
++fn main() -> Result<(), String> {
++    let mut args = env::args_os().skip(1);
++    let (Some(root), None) = (args.next(), args.next()) else {
++        return Err("usage: check-preloads PATH_TO_SYSTEM_DIRECTORY".into());
++    };
++    let root = Path::new(&root);
++    let config = root.join("etc/public.libraries.txt");
++    let contents = fs::read_to_string(&config).map_err(|e| format!("{}: {e}", config.display()))?;
++    let mut public = HashSet::new();
++    for (i, line) in contents.lines().enumerate() {
++        let line = line.trim();
++        if line.is_empty() || line.starts_with('#') {
++            continue;
++        }
++        let name = match line.rsplit_once(' ') {
++            Some((_, "64")) => continue,
++            Some((name, "32")) => name,
++            None => line,
++            _ => return Err(format!("{}:{}: malformed ABI", config.display(), i + 1)),
++        };
++        public.insert(library(name)?);
++    }
++    if !public.contains("lib/libRS.so") {
++        return Err("Pie public library list is missing libRS.so".into());
++    }
++
++    let mut pending: Vec<_> = public
++        .iter()
++        .map(|p| (p.clone(), "public.libraries.txt".to_owned()))
++        .collect();
++    // ART, ZygoteInit and the RenderScript CPU fallback also load libraries dynamically.
++    for path in [
++        "bin/app_process",
++        "bin/linker",
++        "bin/adbd",
++        "bin/installd",
++        "bin/servicemanager",
++        "bin/hwservicemanager",
++        "vendor/bin/vndservicemanager",
++        "bin/surfaceflinger",
++        "bin/logd",
++        "bin/vold",
++        "bin/netd",
++        "bin/audioserver",
++        "bin/keystore",
++        "bin/lmkd",
++        "lib/libart.so",
++        "lib/libnativeloader.so",
++        "lib/libandroid_runtime.so",
++        "lib/libjavacore.so",
++        "lib/libopenjdk.so",
++        "lib/libcompiler_rt.so",
++        "lib/libRSDriver.so",
++        "lib/libRS_internal.so",
++        "lib/libRSCacheDir.so",
++        "lib/libRSCpuRef.so",
++    ] {
++        pending.push((path.to_owned(), "boot runtime".to_owned()));
++    }
++    let mut seen = HashSet::new();
++    let mut failures = 0;
++    while let Some((file, parent)) = pending.pop() {
++        if !seen.insert(file.clone()) {
++            continue;
++        }
++        match dependencies(&root.join(&file)) {
++            Ok(deps) => pending.extend(deps.into_iter().map(|dep| (dep, file.clone()))),
++            Err(e) => {
++                eprintln!("/system/{file} (required by {parent}): {e}");
++                failures += 1;
++            }
++        }
++    }
++    if failures > 0 {
++        return Err(format!("{failures} invalid or missing ELF files"));
++    }
++    println!(
++        "Checked {} public libraries and {} ARM32 ELF files total",
++        public.len(),
++        seen.len()
++    );
++    Ok(())
++}

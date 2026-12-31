@@ -1,0 +1,23 @@
+name: Build Pie ROM with private stock inputs
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_rom:
+        description: Build the primary-only ROM on a trusted self-hosted runner
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ inputs.build_rom }}
+    runs-on: [self-hosted, linux, xr6p10]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build locally without uploading proprietary outputs
+        run: bash tools/build-rom.sh

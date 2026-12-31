@@ -1,0 +1,109 @@
+From 3d8ac4c425f658653eca20f5e466baf881b8b293 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:04:51 -0800
+Subject: [PATCH 10/37] vendor-port: add the sensors feature and hold back deep
+ idle
+
+Reverts 2cae6cd so a regenerated vendor tree matches the approved flash. Deep idle still needs a live test.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md                  | 8 ++++++--
+ vendor-port/extractor/src/main.rs      | 2 +-
+ vendor-port/makefiles/XR6P10-vendor.mk | 7 ++++---
+ vendor-port/proprietary-files.txt      | 5 +++++
+ 4 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index d38efb7b2e2545a0a69dc84a16aed59fca7649a8..ff654e1c78e820e5d758738263e3e1dabf1044cd 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -12,7 +12,7 @@ is off by default, so the software-rendered first boot does not depend on it.
+     cargo run --release --manifest-path vendor-port/extractor/Cargo.toml -- \
+         XR6P10-system.img LINEAGE/vendor/vizio/XR6P10
+ 
+-The tool reads the raw ext4 image directly. It checks all 65 files (27 MB)
++The tool reads the raw ext4 image directly. It checks all 68 files (27 MB)
+ against the SHA-256 values in `proprietary-files.txt` before writing anything,
+ and refuses an output directory that is not empty. Do not publish the output.
+ 
+@@ -38,11 +38,15 @@ last column conditional.
+ | `thermal` | stock `thermal-engine` and its configuration | |
+ | `battery` | stock `vm_bms` battery gauge service | |
+ | `wlan` | Pronto firmware, `wcnss_service`, Wi-Fi HAL, supplicant, hostapd | |
++| `sensors` | stock accelerometer and gyroscope library and its calibration modules | |
+ 
+ `gpu` and `audio` also need the patched kernel source from `kernel-port` at
+ `kernel/vizio/XR6P10`, with no build output in it. The CAF HALs use its headers;
+ the prebuilt kernel image is still the one that boots.
+ 
++`sensors` copies only the three stock libraries. The device tree supplies the
++sensor HAL, `/vendor/etc/sensors/hals.conf` and the SELinux rules.
++
+ Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
+ own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`;
+ `gpu wlan` adds `/dev/wcnss_wlan` and `/dev/wcnss_ctrl`. The
+@@ -75,7 +79,7 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+   echo cancellation may need tuning.
+ - If headphones are not detected, set `config_useDevInputEventForAudioJack` in
+   the framework overlay.
+-- Not covered: sensors, Bluetooth, hardware video decoding, hardware-backed
++- Not covered: Bluetooth, hardware video decoding, hardware-backed
+   keys and Vizio's display colour service. The kernel source has no driver for
+   the light sensor (TMD27713).
+ 
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index e088c842f2702f95a2e2db3f6b17b383ffc5b1c3..e7b25709c817756d03537ec35aa0b503a7c88327 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -8,7 +8,7 @@ use std::{env, fs, path::Path, process::exit};
+ 
+ type Res<T> = Result<T, String>;
+ 
+-const FEATURES: &[&str] = &["gpu", "audio", "thermal", "battery", "wlan"];
++const FEATURES: &[&str] = &["gpu", "audio", "thermal", "battery", "wlan", "sensors"];
+ const LIST: &str = include_str!("../../proprietary-files.txt");
+ 
+ macro_rules! embed {
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index 64f9642720deca9e9ef193227b4fefb1cc01745b..b54bc074a000459c893f9057f3508c5a0dc2eab0 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -1,17 +1,18 @@
+ # Set XR6P10_VENDOR_FEATURES in the product makefile before inheriting this file.
+ # Nothing is installed when it is empty.
+ XR6P10_VENDOR := vendor/vizio/XR6P10
+-XR6P10_KNOWN_FEATURES := gpu audio thermal battery wlan
++XR6P10_KNOWN_FEATURES := gpu audio thermal battery wlan sensors
+ ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
+ $(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
+ endif
+ 
+ # ueventd reads a single /ueventd.qcom.rc, so gpu and gpu+wlan get shorter ones.
+ # sort makes the match independent of the order the features are listed in.
++# sensors is ignored because it needs no device node of its own.
+ ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
+-ifeq ($(sort $(XR6P10_VENDOR_FEATURES)),gpu)
++ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),gpu)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu.rc:root/ueventd.qcom.rc
+-else ifeq ($(sort $(XR6P10_VENDOR_FEATURES)),gpu wlan)
++else ifeq ($(sort $(filter-out sensors,$(XR6P10_VENDOR_FEATURES))),gpu wlan)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan.rc:root/ueventd.qcom.rc
+ else
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+diff --git a/vendor-port/proprietary-files.txt b/vendor-port/proprietary-files.txt
+index 291bbe03c1decab35744aa130c2cd0ad65cf757a..34ec3dfb0b630bf1729895bf4324f9377e4c9397 100644
+--- a/vendor-port/proprietary-files.txt
++++ b/vendor-port/proprietary-files.txt
+@@ -77,3 +77,8 @@ etc/firmware/wcnss.b11:vendor/firmware/wcnss.b11|742eb0b4bd3988ecd6b5e6ddffaee06
+ etc/firmware/wcnss.mdt:vendor/firmware/wcnss.mdt|74f271d65f054df7821ac5618344969f43f359a47852b072df101a94716b4e95
+ etc/firmware/wlan/prima/WCNSS_cfg.dat:vendor/firmware/wlan/prima/WCNSS_cfg.dat|66d8aa043111f6bdce04cfb5c8d09d43f65f853506f996da357d89122e0ac1ae
+ etc/wifi/WCNSS_qcom_cfg.ini:vendor/firmware/wlan/prima/WCNSS_qcom_cfg.ini|e10e58f9973fb1703dd299d1e5fc1d38555b9d1d221f8627bcc4e9eb1d70cb87
++
++[sensors]
++lib/sensors.native.so:vendor/lib/sensors.native.so|3c189afe7f2bab2128d3adc68c66cf0c116aa622ac2cacd2e6c0dfac8f5d5848
++vendor/lib/libcalmodule_common.so:vendor/lib/libcalmodule_common.so|b6b45aca647bbcab143f1369a9f3fd5b4025db413bdf5a5854e4135ffa141ae6
++vendor/lib/libcalmodule_gyroscope.so:vendor/lib/libcalmodule_gyroscope.so|53413c6d2ec6bcaa196b54f4bd211b8ef2ad57aea65ce8c316411fb26f847e1a
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,83 @@
+From 6f0ff8f74dffd165edcdb3c0d00d310a0bc93beb Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:41:11 -0800
+Subject: [PATCH 36/37] kernel-port: do not pack eMMC writes
+
+A packed write failed during a large write from Android and left the eMMC stuck, which made /data read-only. Renumber the charge limit patch.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |  5 ++-
+ ...015-mmc-sdhci-msm-do-not-pack-writes.patch | 31 +++++++++++++++++++
+ ...-charger-add-a-charge-voltage-limit.patch} |  0
+ 3 files changed, 35 insertions(+), 1 deletion(-)
+ create mode 100644 kernel-port/patches/0015-mmc-sdhci-msm-do-not-pack-writes.patch
+ rename kernel-port/patches/later/{0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch => 0016-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch} (100%)
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 9f58f3ed607a5c75d2fa49baaf1cffca55300e8d..235a437d653e4514b88c00dbb83cee84b16ec500 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -7,7 +7,7 @@ kernel with the tablet's own configuration and device trees.
+ 
+ Android 9 boots on the tablet with patches 1-11. Wi-Fi, Bluetooth audio, speakers,
+ a headset and its microphone, vibration, rotation, the light sensor, the battery
+-level and double-tap wake work. Patches 12-14 and running unplugged are not confirmed
++level and double-tap wake work. Patches 12-15 and running unplugged are not confirmed
+ yet. The charge limit in `patches/later` has not been run and is not built by default.
+ 
+ | | |
+@@ -72,6 +72,9 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 14. Audio: send buffered playback to the DSP unprocessed. The tablet's calibration
+     gives that stream an effects stage without settings for its speaker or
+     headphones, and it played silence. The vendor port's 24-bit output needs this.
++15. eMMC: do not combine writes into packed commands. One failed during a large write to
++    the recovery partition, after which writes to `/data` failed too and Android made it
++    read-only. The stock kernel has the same code. The first cause is not known.
+ 
+ ## Charge limit
+ 
+diff --git a/kernel-port/patches/0015-mmc-sdhci-msm-do-not-pack-writes.patch b/kernel-port/patches/0015-mmc-sdhci-msm-do-not-pack-writes.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..90be378d9f788d1f25be10674d0295626ecb682a
+--- /dev/null
++++ b/kernel-port/patches/0015-mmc-sdhci-msm-do-not-pack-writes.patch
+@@ -0,0 +1,31 @@
++From 69ce8256d16c37508a7c0ed2fc93b3309ac8d060 Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 23:31:16 -0800
++Subject: [PATCH 15/15] mmc: sdhci-msm: do not pack writes
++
++On the XR6P10 a packed write failed during a large write to the recovery
++partition. The eMMC was then stuck waiting for data, so writes to other partitions
++failed too and Android remounted /data read-only. What made that write fail is not
++known. Mainline Linux has since removed packed commands.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ drivers/mmc/host/sdhci-msm.c | 2 --
++ 1 file changed, 2 deletions(-)
++
++diff --git a/drivers/mmc/host/sdhci-msm.c b/drivers/mmc/host/sdhci-msm.c
++index 03966c4d..5f5a6e34 100644
++--- a/drivers/mmc/host/sdhci-msm.c
+++++ b/drivers/mmc/host/sdhci-msm.c
++@@ -3548,8 +3548,6 @@ static int sdhci_msm_probe(struct platform_device *pdev)
++ 	msm_host->mmc->caps |= MMC_CAP_WAIT_WHILE_BUSY;
++ 	msm_host->mmc->caps2 |= msm_host->pdata->caps2;
++ 	msm_host->mmc->caps2 |= MMC_CAP2_CORE_RUNTIME_PM;
++-	msm_host->mmc->caps2 |= MMC_CAP2_PACKED_WR;
++-	msm_host->mmc->caps2 |= MMC_CAP2_PACKED_WR_CONTROL;
++ 	msm_host->mmc->caps2 |= (MMC_CAP2_BOOTPART_NOACC |
++ 				MMC_CAP2_DETECT_ON_ERR);
++ 	msm_host->mmc->caps2 |= MMC_CAP2_CACHE_CTRL;
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/later/0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch b/kernel-port/patches/later/0016-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+similarity index 100%
+rename from kernel-port/patches/later/0015-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+rename to kernel-port/patches/later/0016-power-qpnp-linear-charger-add-a-charge-voltage-limit.patch
+-- 
+2.56.1.windows.1
+

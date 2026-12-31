@@ -1,0 +1,360 @@
+From 5e07442a9ef7638815bdd1a5331f3db898c5af7a Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 23:17:43 -0800
+Subject: [PATCH 35/37] kernel-port: add a second 64-bit test stage
+
+Touch, sensors, SD card, battery voltage and Wi-Fi. Built and started in QEMU; not run on the tablet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md           |  21 +++-
+ kernel-port/linux-6.12/build.sh     |  24 ++--
+ kernel-port/linux-6.12/hw.config    |  18 +++
+ kernel-port/linux-6.12/linux.patch  | 178 +++++++++++++++++++++++++++-
+ kernel-port/linux-6.12/test-init.sh |   9 ++
+ 5 files changed, 237 insertions(+), 13 deletions(-)
+ create mode 100644 kernel-port/linux-6.12/hw.config
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index aa7bcd72824d477cc7e2eed8c67a63ba9170d1c1..cd9d70ee8d80c7d1d998b69e3d1b542ad8c6386e 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -75,6 +75,16 @@ drivers, and leaves the USB port in device mode.
+ If the screen stays blank after step 4, wait for the USB port for two minutes, then hold
+ the power button.
+ 
++### Second stage
++
++`xr6p10-arm64-hw-test.img` adds touch, sensors, SD card, battery voltage and Wi-Fi. Run it
++only after the first image has left a good log. Build it with the tablet's own Wi-Fi
++firmware (see `build.sh`) and do not share the result.
++
++Charging is not included. The upstream `pm8916_lbc` driver turns off the charger's safety
++timer and sets no battery temperature limits; stock uses 10-45 °C and 1,440 mA at most. The
++upstream gauge reports only a voltage. Both need work before Android can use them.
++
+ ## Keeping fastboot
+ 
+ After the test passes, `lk2nd` can stay in the recovery partition as the tablet's
+@@ -120,12 +130,13 @@ then panel and touch, then GPU, audio and Wi-Fi.
+ | Part | Connection | 6.12 status |
+ |---|---|---|
+ | CPU regulator | the stock device tree lists one at I2C `0x60`, but disabled | find out what supplies the CPU before changing its speed |
+-| Touch FT5446DQS | I2C `0x38`, IRQ GPIO 13, reset GPIO 12, 5 contacts | `edt-ft5x06` lacks it; try the FT5426 or FT5452 data |
+-| Motion sensor MPU6500 | I2C `0x68`, IRQ GPIO 115 | `inv_mpu6050` supports it |
+-| Light/proximity TMD27713 | I2C `0x39`, IRQ GPIO 113 | `tsl2772` has TMD2771/2772 only |
++| Touch FT5446DQS | I2C `0x38`, IRQ GPIO 13, reset GPIO 12, 5 contacts, L17 and L6 | `edt-ft5x06` as `focaltech,ft5426`; second stage |
++| Motion sensor MPU6500 | I2C `0x68`, IRQ GPIO 115 (falling), 1.8 V L6 | `inv_mpu6050`; second stage |
++| Light/proximity TMD27713 | I2C `0x39`, IRQ GPIO 113, L9, L6 and L17 | `tsl2772` as `avago,apds9930`; second stage |
+ | Panel bias, about 5.4 V | enable GPIOs 32 and 97 | needs a board regulator node |
+-| Backlight | PWM, GPIO 108, maximum 4095 | `pwm-backlight` |
+-| Charger and gauge | PM8916 linear charger and VM BMS, 2,740 mAh, 4.17 V, 100 mA termination | check limits before enabling charging |
++| Backlight | PWM on the PM8916's MPP 4, 100 Hz | `pm8916_pwm` and `pwm-backlight` |
++| Charger and gauge | PM8916 linear charger and VM BMS, 2,740 mAh, 4.17 V, 100 mA termination | see Second stage |
++| Wi-Fi WCN3660B | Pronto, firmware at `0x8be00000` | `wcn36xx`; second stage |
+ | GPU Adreno 405 | `0x04000500`, A420 firmware | in the MSM DRM catalogue; Mesa Freedreno |
+ | Panel NT35596 | DSI0, 4 lanes | no driver; see below |
+ 
+diff --git a/kernel-port/linux-6.12/build.sh b/kernel-port/linux-6.12/build.sh
+index a4242ce1e5a476754d54d58b298ac74b91cc9bee..81b6181ba472a8eb66854da885bc325db6140477 100644
+--- a/kernel-port/linux-6.12/build.sh
++++ b/kernel-port/linux-6.12/build.sh
+@@ -1,11 +1,19 @@
+ #!/bin/bash
+ # Build the RAM-only 64-bit test: lk2nd.img and xr6p10-arm64-test.img.
+-# usage: build.sh WORK_DIR BUSYBOX
++# usage: build.sh WORK_DIR BUSYBOX [FIRMWARE_DIR]
++# With FIRMWARE_DIR it builds the second stage, xr6p10-arm64-hw-test.img, which adds
++# touch, sensors, SD card, battery voltage and Wi-Fi. The directory has the tablet's own
++# wcnss.* files and wlan/prima/WCNSS_qcom_wlan_nv.bin. Do not commit or share them.
+ # WORK_DIR has lk2nd/ (de1b35f) and linux/ (v6.12.124) with lk2nd.patch and
+ # linux.patch applied. BUSYBOX is a static arm64 busybox.
+ set -euo pipefail
+ here=$(cd "$(dirname "$0")" && pwd)
+ busybox=$(realpath "$2")
++name=xr6p10-arm64-test out=out64 dtb=apq8039-vizio-xr6p10 extra=() firmware=
++if [ $# -gt 2 ]; then
++	name=xr6p10-arm64-hw-test out=out-hw dtb=$dtb-hw extra=("$here/hw.config")
++	firmware=$(realpath "$3")
++fi
+ cd "$1"
+ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=xr6p10 KBUILD_BUILD_HOST=build
+ 
+@@ -14,28 +22,30 @@ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=xr6p10 KBUI
+ make -C lk2nd -j"$(nproc)" TOOLCHAIN_PREFIX=arm-none-eabi- LK2ND_FORCE_FASTBOOT=1 LK2ND_PARTITION_BASE=recovery \
+ 	LK2ND_ADTBS=apq8039-vizio-xr6p10.dtb LK2ND_QCDTBS= lk2nd-msm8916
+ 
+-out=$PWD/out64
++out=$PWD/$out
+ make -C linux O="$out" defconfig
+ make -C linux O="$out" mod2noconfig
+ {
+-	cat "$here/test.config"
++	cat "$here/test.config" "${extra[@]}"
+ 	grep -oE '^config ARCH_[A-Z0-9]+' linux/arch/arm64/Kconfig.platforms |
+ 		grep -v ARCH_QCOM | sed 's/config \(.*\)/CONFIG_\1=n/'
+ } > test.config
+ linux/scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" test.config
+ make -C linux O="$out" olddefconfig
+-make -C linux O="$out" -j"$(nproc)" Image.gz qcom/apq8039-vizio-xr6p10.dtb
++make -C linux O="$out" -j"$(nproc)" Image.gz "qcom/$dtb.dtb"
+ 
+ rm -rf ramdisk
+ mkdir -p ramdisk/{bin,proc,sys,dev,tmp}
+ install -m 755 "$busybox" ramdisk/bin/busybox
+ install -m 755 "$here/test-init.sh" ramdisk/init
++# The Wi-Fi driver may ask for its firmware before /init runs
++[ -z "$firmware" ] || { mkdir ramdisk/lib; cp -r "$firmware" ramdisk/lib/firmware; }
+ (cd ramdisk && find . | cpio -o -H newc --quiet | gzip -9) > initrd.gz
+ 
+-cat "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dtb" > kernel-dtb
++cat "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/dts/qcom/$dtb.dtb" > kernel-dtb
+ lk2nd/lk2nd/scripts/mkbootimg --base 0x80000000 --kernel_offset 0x80000 \
+ 	--ramdisk_offset 0x4000000 --second_offset 0xf00000 --tags_offset 0x3e00000 \
+-	--pagesize 2048 --kernel kernel-dtb --ramdisk initrd.gz -o xr6p10-arm64-test.img \
++	--pagesize 2048 --kernel kernel-dtb --ramdisk initrd.gz -o "$name.img" \
+ 	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 lk2nd.pass-ramoops=zap reboot=warm clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
+ cp lk2nd/build-lk2nd-msm8916/lk2nd.img .
+-sha256sum lk2nd.img xr6p10-arm64-test.img
++sha256sum lk2nd.img "$name.img"
+diff --git a/kernel-port/linux-6.12/hw.config b/kernel-port/linux-6.12/hw.config
+new file mode 100644
+index 0000000000000000000000000000000000000000..69b638b331120c7b11995cd79666496ff9bad9f0
+--- /dev/null
++++ b/kernel-port/linux-6.12/hw.config
+@@ -0,0 +1,18 @@
++CONFIG_I2C_QUP=y
++CONFIG_QCOM_BAM_DMA=y
++CONFIG_TOUCHSCREEN_EDT_FT5X06=y
++CONFIG_IIO=y
++CONFIG_INV_MPU6050_I2C=y
++CONFIG_TSL2772=y
++CONFIG_BATTERY_PM8916_BMS_VM=y
++CONFIG_WLAN=y
++CONFIG_CFG80211=y
++CONFIG_MAC80211=y
++CONFIG_WLAN_VENDOR_ATH=y
++CONFIG_WCN36XX=y
++CONFIG_REMOTEPROC=y
++CONFIG_QCOM_WCNSS_PIL=y
++CONFIG_QCOM_WCNSS_CTRL=y
++CONFIG_QRTR=n
++CONFIG_BT=y
++CONFIG_BT_QCOMSMD=y
+\ No newline at end of file
+diff --git a/kernel-port/linux-6.12/linux.patch b/kernel-port/linux-6.12/linux.patch
+index 6e3d8f058fbb16cb430e5ab78697b4046e49f107..0e7a62627cd60dc3c7e91412a92acf42ab480f20 100644
+--- a/kernel-port/linux-6.12/linux.patch
++++ b/kernel-port/linux-6.12/linux.patch
+@@ -1,7 +1,7 @@
+ From c14558ec2fdbfe5051d4ba60a29ba9c8e3da81a3 Mon Sep 17 00:00:00 2001
+ From: Copilot <223556219+Copilot@users.noreply.github.com>
+ Date: Wed, 30 Dec 2026 16:46:01 -0800
+-Subject: [PATCH] arm64: dts: qcom: add Vizio XR6P10
++Subject: [PATCH 1/2] arm64: dts: qcom: add Vizio XR6P10
+ 
+ ---
+  arch/arm64/boot/dts/qcom/Makefile             |   1 +
+@@ -137,3 +137,179 @@ index 000000000..304258a83
+ -- 
+ 2.43.0
+ 
++
++From c1957377cad7351607c1067e8f6d777afac6e6da Mon Sep 17 00:00:00 2001
++From: Copilot <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 23:06:54 -0800
++Subject: [PATCH 2/2] arm64: dts: qcom: apq8039-vizio-xr6p10: add a second test
++ stage
++
++---
++ arch/arm64/boot/dts/qcom/Makefile             |   1 +
++ .../boot/dts/qcom/apq8039-vizio-xr6p10-hw.dts | 142 ++++++++++++++++++
++ 2 files changed, 143 insertions(+)
++ create mode 100644 arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10-hw.dts
++
++diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
++index 6c51626b9..a623c84b3 100644
++--- a/arch/arm64/boot/dts/qcom/Makefile
+++++ b/arch/arm64/boot/dts/qcom/Makefile
++@@ -8,6 +8,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= apq8016-sbc-d3-camera-mezzanine.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8016-schneider-hmibsc.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8039-t2.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8039-vizio-xr6p10.dtb
+++dtb-$(CONFIG_ARCH_QCOM)	+= apq8039-vizio-xr6p10-hw.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8094-sony-xperia-kitakami-karin_windy.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-db820c.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-ifc6640.dtb
++diff --git a/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10-hw.dts b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10-hw.dts
++new file mode 100644
++index 000000000..2185e4378
++--- /dev/null
+++++ b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10-hw.dts
++@@ -0,0 +1,142 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/* Second test stage: the devices below have not been confirmed on the tablet. */
+++
+++#include "apq8039-vizio-xr6p10.dts"
+++#include <dt-bindings/interrupt-controller/irq.h>
+++
+++/ {
+++	aliases {
+++		mmc1 = &sdhc_2; /* SD card */
+++	};
+++
+++	/* Limits from the stock device tree */
+++	battery: battery {
+++		compatible = "simple-battery";
+++		charge-full-design-microamp-hours = <2740000>;
+++		charge-term-current-microamp = <100000>;
+++		constant-charge-current-max-microamp = <1440000>;
+++		constant-charge-voltage-max-microvolt = <4170000>;
+++		voltage-min-design-microvolt = <3400000>;
+++		voltage-max-design-microvolt = <4170000>;
+++	};
+++};
+++
+++/* Leave room for the Pronto firmware after the modem's memory */
+++&{/reserved-memory/firmware@86800000} {
+++	reg = <0x0 0x86800000 0x0 0x5600000>;
+++};
+++
+++&wcnss_mem {
+++	/delete-property/ size;
+++	/delete-property/ alignment;
+++	/delete-property/ alloc-ranges;
+++	reg = <0x0 0x8be00000 0x0 0x600000>;
+++	status = "okay";
+++};
+++
+++&blsp_i2c2 {
+++	status = "okay";
+++
+++	accelerometer@68 {
+++		compatible = "invensense,mpu6500";
+++		reg = <0x68>;
+++		interrupts-extended = <&tlmm 115 IRQ_TYPE_EDGE_FALLING>;
+++		vdd-supply = <&pm8916_l6>;
+++		vddio-supply = <&pm8916_l6>;
+++		pinctrl-0 = <&accel_int_default>;
+++		pinctrl-names = "default";
+++	};
+++
+++	/*
+++	 * A TMD27713; the stock driver is a copy of the APDS9930's. The stock
+++	 * device tree also gives it L17, which the touchscreen keeps on.
+++	 */
+++	light-sensor@39 {
+++		compatible = "avago,apds9930";
+++		reg = <0x39>;
+++		interrupts-extended = <&tlmm 113 IRQ_TYPE_EDGE_FALLING>;
+++		vdd-supply = <&pm8916_l9>;
+++		vddio-supply = <&pm8916_l6>;
+++		led-max-microamp = <100000>;
+++		amstaos,proximity-diodes = <0>;
+++		pinctrl-0 = <&light_int_default>;
+++		pinctrl-names = "default";
+++	};
+++};
+++
+++&blsp_i2c5 {
+++	status = "okay";
+++
+++	/* FT5446DQS */
+++	touchscreen@38 {
+++		compatible = "focaltech,ft5426";
+++		reg = <0x38>;
+++		interrupts-extended = <&tlmm 13 IRQ_TYPE_EDGE_FALLING>;
+++		reset-gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+++		vcc-supply = <&pm8916_l17>;
+++		iovcc-supply = <&pm8916_l6>;
+++		touchscreen-size-x = <1080>;
+++		touchscreen-size-y = <1920>;
+++		pinctrl-0 = <&touchscreen_default>;
+++		pinctrl-names = "default";
+++	};
+++};
+++
+++/* Voltage only. Charging stays as the bootloader set it. */
+++&pm8916_bms {
+++	monitored-battery = <&battery>;
+++	status = "okay";
+++};
+++
+++&pm8916_rpm_regulators {
+++	pm8916_l17: l17 {
+++		regulator-min-microvolt = <2850000>;
+++		regulator-max-microvolt = <2850000>;
+++	};
+++};
+++
+++&sdhc_2 {
+++	pinctrl-0 = <&sdc2_default &sdc2_cd_default>;
+++	pinctrl-1 = <&sdc2_sleep &sdc2_cd_default>;
+++	pinctrl-names = "default", "sleep";
+++	cd-gpios = <&tlmm 38 GPIO_ACTIVE_HIGH>;
+++	status = "okay";
+++};
+++
+++&wcnss {
+++	status = "okay";
+++};
+++
+++&wcnss_iris {
+++	compatible = "qcom,wcn3660b";
+++};
+++
+++&tlmm {
+++	accel_int_default: accel-int-default-state {
+++		pins = "gpio115";
+++		function = "gpio";
+++		drive-strength = <6>;
+++		bias-pull-up;
+++	};
+++
+++	light_int_default: light-int-default-state {
+++		pins = "gpio113";
+++		function = "gpio";
+++		drive-strength = <6>;
+++		bias-pull-up;
+++	};
+++
+++	sdc2_cd_default: sdc2-cd-default-state {
+++		pins = "gpio38";
+++		function = "gpio";
+++		drive-strength = <2>;
+++		bias-pull-up;
+++	};
+++
+++	touchscreen_default: touchscreen-default-state {
+++		pins = "gpio12", "gpio13";
+++		function = "gpio";
+++		drive-strength = <8>;
+++		bias-pull-up;
+++	};
+++};
++-- 
++2.43.0
++
+diff --git a/kernel-port/linux-6.12/test-init.sh b/kernel-port/linux-6.12/test-init.sh
+index dc557fe0d9c0926007c5801c328c02d8ca366b3f..d5ec71363c0858bc89df6fa6d835fb71fd9022b6 100644
+--- a/kernel-port/linux-6.12/test-init.sh
++++ b/kernel-port/linux-6.12/test-init.sh
+@@ -31,6 +31,15 @@ report() {
+   for t in /sys/class/thermal/thermal_zone*; do echo "$(cat $t/type)=$(($(cat $t/temp 2>/dev/null || echo 0)/1000))C"; done | tr '\n' ' '; echo
+   echo "USB     $(cat /sys/class/udc/*/state 2>/dev/null) $(cat /tmp/udc)"
+   for e in /sys/class/extcon/extcon*; do echo "$(cat $e/name): $(cat $e/state | tr '\n' ' ')"; done
++  echo "Inputs  $(cat /sys/class/input/input*/name 2>/dev/null | tr '\n' ',')"
++  grep -E 'edt-ft5x06|gpio-keys|pwrkey|resin' /proc/interrupts | awk '{s=0; for(i=2;i<=9;i++)s+=$i; print "IRQs    " $NF "=" s}'
++  for d in /sys/bus/iio/devices/iio:device*; do [ -e $d ] || continue
++    echo "Sensor  $(cat $d/name) $(for r in $d/in_accel_*_raw $d/in_illuminance0_input $d/in_proximity0_raw; do [ -e $r ] && echo "$(basename $r)=$(cat $r 2>&1)"; done | tr '\n' ' ')"
++  done
++  for p in /sys/class/power_supply/*; do [ -e $p ] && echo "Power   $(basename $p) $(cat $p/status 2>/dev/null) $(cat $p/voltage_now 2>/dev/null) uV"; done
++  for r in /sys/class/remoteproc/remoteproc*; do [ -e $r ] && echo "Proc    $(cat $r/name) $(cat $r/state)"; done
++  for w in /sys/class/net/wlan*; do [ -e $w ] && echo "Wi-Fi   $(basename $w) driver $(basename $(readlink $w/device/driver))"; done
++  [ -e /sys/block/mmcblk1 ] && echo "SD card $(($(cat /sys/block/mmcblk1/size)/2048)) MB (read-only)"
+   echo "Uptime  $(cut -d. -f1 /proc/uptime) s, returns to lk2nd at 180 s (touch /tmp/stay to keep)"
+ }
+ ( while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done ) &
+-- 
+2.56.1.windows.1
+

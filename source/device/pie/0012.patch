@@ -1,0 +1,119 @@
+From 853a56f986069f096ba4586e2063f3e4b53d846f Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:48:05 -0800
+Subject: [PATCH 12/21] XR6P10: default Adreno HWUI to OpenGL and retain legacy
+ USB compatibility
+
+Use the tested HWUI renderer in GPU products and keep the userdebug-only translation of the stock composite USB mode. Document the gpu wlan feature selection and dependency on the MDP symlink policy.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md            | 33 +++++++++++++++++++++------------
+ device.mk            |  3 +++
+ rootdir/init.qcom.rc |  4 ++++
+ 3 files changed, 28 insertions(+), 12 deletions(-)
+
+diff --git a/README.md b/README.md
+index 932b041662a1bdd67472da95af22ae42c5ab22ba..fe517e20a75a4a28517d816321a88bc40f19e83c 100644
+--- a/README.md
++++ b/README.md
+@@ -74,28 +74,28 @@ ramdisk, not the mounted system. Check the packed boot image for those
+ inputs and the unchanged Pie kernel, not just the system-side EGL files.
+ 
+ The default build does not require a vendor tree. For private hardware
+-builds, use the companion `vendor-port` extractor (local revision `e07a0ac`)
++builds, use the companion `vendor-port` extractor (revision `fd51521` or
++later, including the SurfaceFlinger permission to follow `fb0/mdp`)
+ with a matching stock system image. Its output belongs at
+ `vendor/vizio/XR6P10` in the Lineage tree, outside this checkout. Do not
+ commit or distribute extracted files.
+ 
+ Set `XR6P10_VENDOR_FEATURES` before lunch and keep it set for the build.
+-Start with one feature and use a separate output directory so the
+-software-only images remain available. For example:
++Use a separate output directory so the previous images remain available.
++For the Adreno and Pronto Wi-Fi build:
+ 
+ ```sh
+-export OUT_DIR=out-xr6p10-gpu
+-export XR6P10_VENDOR_FEATURES=gpu
++export OUT_DIR=out-xr6p10-gpu-wlan
++export XR6P10_VENDOR_FEATURES='gpu wlan'
+ source build/envsetup.sh
+ lunch lineage_XR6P10-userdebug
+ m bootimage systemimage
+ ```
+ 
+ Supported names are `gpu`, `audio`, `thermal`, `battery` and `wlan`,
+-separated by spaces. `gpu` alone selects the two-node KGSL/ION ueventd
+-file and read-only SoC ID policy for the Adreno driver. It replaces the
+-software graphics stack; `audio`
+-replaces the generic primary HAL and its policy. Both need the clean,
++separated by spaces. `gpu` replaces the software graphics stack and
++selects the OpenGL HWUI renderer at build time. `audio` replaces the
++generic primary HAL and its policy. Both need the clean,
+ patched kernel source at `kernel/vizio/XR6P10` on a case-sensitive
+ filesystem for CAF headers. Leave `TARGET_KERNEL_CONFIG` unset: boot and
+ recovery still use the same prebuilt. `thermal`, `battery` and `wlan` do
+@@ -103,6 +103,13 @@ not require that source. Only the generated tree supplies `ueventd.qcom.rc`
+ and feature-specific policy. Unset both variables before returning to the
+ default output and product. These switches are not hardware validation.
+ 
++For `gpu wlan`, verify that the ramdisk retains the graphics policy and
++includes rules for `/dev/wcnss_ctrl` and `/dev/wcnss_wlan`. The system
++image must contain the Wi-Fi feature XML, HIDL service and manifest,
++`wcnss_service`, supplicant, hostapd and the WCNSS firmware. Keep
++`WCNSS_qcom_wlan_nv.bin` and `WCNSS_wlan_dictionary.dat` as links to
++the tablet's own read-only `/persist`, not copied calibration data.
++
+ ## Board and storage
+ 
+ Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039
+@@ -165,7 +172,9 @@ Android and recovery already mount pstore at `/sys/fs/pstore`. Ramoops
+ retention across a reboot is unverified. The normal ramdisk prepares
+ FunctionFS for the legacy `android_usb` gadget; Lineage recovery handles
+ its own mount and alias. Both select synchronous adb I/O for Linux 3.10.
+-USB activation and host authorization remain under platform control.
++On userdebug only, the legacy USB gadget maps the unsupported stock
++`mtp,diag,adb` mode to `adb` without rewriting the saved preference.
++Other USB modes and host authorization remain under platform control.
+ 
+ ## Bring-up order
+ 
+@@ -181,8 +190,8 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | Area | Initial path and remaining work |
+ | --- | --- |
+ | Input | The P-series DT describes a FocalTech FT5446DQS at I2C address `0x38` with five contacts. The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+-| Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
+-| Wi-Fi | Not advertised. Pronto WLAN is built into the Pie kernel; do not load the stock module. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
++| Display | 1080 x 1920, 400 dpi. Adreno EGL and the CAF display HALs reached Home with the MDP symlink permission. The OpenGL HWUI pipeline restored launcher icons in a runtime test; frame pacing still needs validation. |
++| Wi-Fi | Advertised only with `wlan`. Pronto is built into the Pie kernel; do not load the stock module. The HAL selects station or AP mode through `/sys/module/wlan/parameters/fwpath`. Verify firmware startup, scanning and association on hardware. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+ | Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
+diff --git a/device.mk b/device.mk
+index bb2d794cdc152d9524f7e152a251716d8ac7bd2c..b7d14a349f957d6b73aec97f7691b93ef432d108 100644
+--- a/device.mk
++++ b/device.mk
+@@ -63,6 +63,9 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PROPERTY_OVERRIDES += \
+     ro.hardware.egl=swiftshader \
+     ro.opengles.version=131072
++else
++# Pie's default SkiaGL path loses launcher icons on the stock Adreno driver.
++PRODUCT_PROPERTY_OVERRIDES += debug.hwui.renderer=opengl
+ endif
+ 
+ PRODUCT_PACKAGES += \
+diff --git a/rootdir/init.qcom.rc b/rootdir/init.qcom.rc
+index 10057952ba7c019ad3d5143930d4cc2d9b5e3cd0..4e0d51bde4da42c41a5d8bf5d5071b057eed0f4c 100644
+--- a/rootdir/init.qcom.rc
++++ b/rootdir/init.qcom.rc
+@@ -23,3 +23,7 @@ on boot
+     chmod 0660 /sys/class/leds/lcd-backlight/brightness
+     chown system system /sys/class/leds/button-backlight/brightness
+     chmod 0660 /sys/class/leds/button-backlight/brightness
++
++# The legacy gadget has no handler for the stock diagnostic composite.
++on property:sys.usb.config=mtp,diag,adb && property:sys.usb.configfs=0 && property:ro.build.type=userdebug && property:ro.debuggable=1
++    setprop sys.usb.config adb

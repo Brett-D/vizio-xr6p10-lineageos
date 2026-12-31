@@ -1,0 +1,5 @@
+source/** -text whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+*.patch -text
+*.diff -text
+*.sh text eol=lf
+*.yml text eol=lf

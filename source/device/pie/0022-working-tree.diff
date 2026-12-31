@@ -1,0 +1,170 @@
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 1c4a97704745ccc72e2a66cc00d6f666a563f4fb..a9f902445a7e08e447cc8cc8964e4db7d9c328d0 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -72,7 +72,7 @@ include vendor/vizio/XR6P10/BoardConfigVendor.mk
+ endif
+ 
+ ifneq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
+-# The primary mix port uses FAST; deep_buffer must remain a separate output.
++# Keep local media on MultiMedia5; the MultiMedia1 DSP path can play silence.
+ AUDIO_USE_LL_AS_PRIMARY_OUTPUT := true
+ endif
+ 
+diff --git a/README.md b/README.md
+index ddad2e4214db28364305504d408ac36f21d2ee4c..82bd93f6065e1bf47a937c99d2adc4b007c46f36 100644
+--- a/README.md
++++ b/README.md
+@@ -170,8 +170,13 @@ it the modem watchdog reset during startup and the audio HAL missed card 0.
+ 
+ Pie uses the 2.0 audio and effects factories with `audio.primary.msm8916`,
+ the stock SKUK mixer and MTP calibration. An initial 4.0 lookup failure
+-is expected if the 2.0 factories then register. The primary output uses
+-the low-latency path; deep-buffer playback uses a separate stream.
++is expected if the 2.0 factories then register. Use `vendor-port` revision
++`9353c970` or later for the primary-only local output policy. The 48 kHz
++low-latency path (PCM12, MultiMedia5) played the browser test tone.
++On the separate deep-buffer path (PCM0, MultiMedia1), the DSP rejected
++stream calibration and YouTube was silent despite nonzero mixer output.
++Check media playback as well as UI sounds; Bluetooth uses a separate A2DP
++module.
+ The headset jack reports Linux input switches, not an `h2w` switch.
+ Verify `msm8939-snd-card-skuk` in `/proc/asound/cards`, then check at
+ low volume that inserting headphones diverts audio from the speakers and
+@@ -205,6 +210,16 @@ wake nor ambient pickup is advertised: those require a working wake-up
+ trigger, not just a polling accelerometer. Keep the initial sleep guard
+ and do not include a vendor script that clears it after boot.
+ 
++The same power module handles Pie interaction hints. Use `vendor-port`
++revision `4bace505` or later for the matching `cpu.rc` and rebuild both
++boot (SELinux policy) and system (HAL and governor setup). At most once
++per 100 ms, the HAL pulses the interactive governor on CPU0 and CPU4.
++The governor requests each cluster's high speed for 1.5 seconds after
++the last pulse, subject to thermal limits. It does not pin minimum clocks.
++On debug builds, `debug.xr6p10.boost=off` and `on` disable and restore
++pulse access without changing the governor's high-speed settings. Allow
++the previous pulse to expire before comparing frame timing and temperature.
++
+ Stock lift behavior was an **ambient display pulse**. Vizio's Android 6
+ Display settings paired `doze_enabled` with `persist.sys.doze.enabled`.
+ On screen-off the Qualcomm power HAL used that property to arm
+diff --git a/power/power.c b/power/power.c
+index ac892bf22b1eb23a9b6bdbcbc3e073a7157bc405..0947f87e64de9a2ed66a53a3d77ed861ebc0f759 100644
+--- a/power/power.c
++++ b/power/power.c
+@@ -4,32 +4,76 @@
+ #include <fcntl.h>
+ #include <hardware/power.h>
+ #include <log/log.h>
++#include <pthread.h>
++#include <stdint.h>
+ #include <string.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ static const char gesture_enable[] = "/sys/devices/virtual/gesture/gesture_ft5x06/enable";
++static const char *const boost_pulse[] = {
++    "/sys/devices/system/cpu/cpu0/cpufreq/interactive/boostpulse",
++    "/sys/devices/system/cpu/cpu4/cpufreq/interactive/boostpulse",
++};
+ 
+ // Pie's legacy power wrapper calls init unconditionally.
+ static void power_init(struct power_module *module) {
+     (void)module;
+ }
+ 
+-static void set_feature(struct power_module *module, feature_t feature, int state) {
++static int write_switch(const char *path, int state) {
++    int fd = TEMP_FAILURE_RETRY(open(path, O_WRONLY | O_CLOEXEC));
++    if (fd < 0) {
++        return errno;
++    }
++    ssize_t written = TEMP_FAILURE_RETRY(write(fd, state ? "1" : "0", 1));
++    int error = written < 0 ? errno : (written == 1 ? 0 : EIO);
++    close(fd);
++    return error;
++}
++
++static void power_hint(struct power_module *module, power_hint_t hint, void *data) {
+     (void)module;
+-    if (feature != POWER_FEATURE_DOUBLE_TAP_TO_WAKE) {
++    (void)data;
++    if (hint != POWER_HINT_INTERACTION) {
+         return;
+     }
+ 
+-    int fd = TEMP_FAILURE_RETRY(open(gesture_enable, O_WRONLY | O_CLOEXEC));
+-    if (fd < 0) {
+-        ALOGE("Cannot open %s: %s", gesture_enable, strerror(errno));
++    // Pie can send overlapping input and animation hints. The governor expires
++    // each pulse itself; never hold a descriptor across governor changes.
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    static int64_t next_pulse_ms;
++    static int last_error[sizeof(boost_pulse) / sizeof(boost_pulse[0])];
++    struct timespec now;
++    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
++        ALOGE("Cannot time CPU boost: %s", strerror(errno));
+         return;
+     }
+-    ssize_t written = TEMP_FAILURE_RETRY(write(fd, state ? "1" : "0", 1));
+-    if (written != 1) {
+-        ALOGE("Cannot set double tap wake: %s", written < 0 ? strerror(errno) : "short write");
++    int64_t now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++    pthread_mutex_lock(&lock);
++    if (now_ms >= next_pulse_ms) {
++        next_pulse_ms = now_ms + 100;
++        for (size_t i = 0; i < sizeof(boost_pulse) / sizeof(boost_pulse[0]); i++) {
++            int error = write_switch(boost_pulse[i], 1);
++            if (error && error != last_error[i]) {
++                ALOGE("Cannot pulse %s: %s", boost_pulse[i], strerror(error));
++            }
++            last_error[i] = error;
++        }
++    }
++    pthread_mutex_unlock(&lock);
++}
++
++static void set_feature(struct power_module *module, feature_t feature, int state) {
++    (void)module;
++    if (feature != POWER_FEATURE_DOUBLE_TAP_TO_WAKE) {
++        return;
++    }
++
++    int error = write_switch(gesture_enable, state);
++    if (error) {
++        ALOGE("Cannot set double tap wake: %s", strerror(error));
+     }
+-    close(fd);
+ }
+ 
+ struct power_module HAL_MODULE_INFO_SYM = {
+@@ -42,5 +86,6 @@ struct power_module HAL_MODULE_INFO_SYM = {
+         .author = "XR6P10 device maintainers",
+     },
+     .init = power_init,
++    .powerHint = power_hint,
+     .setFeature = set_feature,
+ };
+diff --git a/power/sepolicy/genfs_contexts b/power/sepolicy/genfs_contexts
+index 8ec8b29e8781f0cb8d7f332b2f42171253cefb86..ef85374615444c8c91938ef4987ececac9cda701 100644
+--- a/power/sepolicy/genfs_contexts
++++ b/power/sepolicy/genfs_contexts
+@@ -1 +1,7 @@
+ genfscon sysfs /devices/virtual/gesture/gesture_ft5x06/enable u:object_r:vendor_xr6p10_sysfs_double_tap:s0
++
++# Linux 3.10 matches prefixes, so keep boostpulse_duration under the CPU label.
++genfscon sysfs /devices/system/cpu/cpu0/cpufreq/interactive/boostpulse u:object_r:vendor_xr6p10_sysfs_boostpulse:s0
++genfscon sysfs /devices/system/cpu/cpu0/cpufreq/interactive/boostpulse_duration u:object_r:sysfs_devices_system_cpu:s0
++genfscon sysfs /devices/system/cpu/cpu4/cpufreq/interactive/boostpulse u:object_r:vendor_xr6p10_sysfs_boostpulse:s0
++genfscon sysfs /devices/system/cpu/cpu4/cpufreq/interactive/boostpulse_duration u:object_r:sysfs_devices_system_cpu:s0
+diff --git a/power/sepolicy/hal_power_default.te b/power/sepolicy/hal_power_default.te
+index d23773372da7785dd26e754dade500a66aa25729..a41f4d60799e01c5f16c9095bf270036e04de127 100644
+--- a/power/sepolicy/hal_power_default.te
++++ b/power/sepolicy/hal_power_default.te
+@@ -1,4 +1,6 @@
+ type vendor_xr6p10_sysfs_double_tap, fs_type, sysfs_type;
++type vendor_xr6p10_sysfs_boostpulse, fs_type, sysfs_type;
+ 
+ allow vendor_init vendor_xr6p10_sysfs_double_tap:file setattr;
+ allow hal_power_default vendor_xr6p10_sysfs_double_tap:file { open write };
++allow hal_power_default vendor_xr6p10_sysfs_boostpulse:file { open write };

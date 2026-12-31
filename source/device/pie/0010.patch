@@ -1,0 +1,34 @@
+From 13ed7a3bc898596caf98ca3b9fafecfd29fc2ef4 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:47:20 -0800
+Subject: [PATCH 10/21] XR6P10: reference the GPU-only vendor ramdisk revision
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index 709424ab0429e4627216f23bae10e76cbf44ae28..148fdd86ce0d46cc2dd36d74d4512df898ccc96d 100644
+--- a/README.md
++++ b/README.md
+@@ -57,7 +57,7 @@ ramdisk, not the mounted system. Check the packed boot image for those
+ inputs and the unchanged Pie kernel, not just the system-side EGL files.
+ 
+ The default build does not require a vendor tree. For private hardware
+-builds, use the companion `vendor-port` extractor (local revision `9671820`)
++builds, use the companion `vendor-port` extractor (local revision `e07a0ac`)
+ with a matching stock system image. Its output belongs at
+ `vendor/vizio/XR6P10` in the Lineage tree, outside this checkout. Do not
+ commit or distribute extracted files.
+@@ -75,7 +75,9 @@ m bootimage systemimage
+ ```
+ 
+ Supported names are `gpu`, `audio`, `thermal`, `battery` and `wlan`,
+-separated by spaces. `gpu` replaces the software graphics stack; `audio`
++separated by spaces. `gpu` alone selects the two-node KGSL/ION ueventd
++file and read-only SoC ID policy for the Adreno driver. It replaces the
++software graphics stack; `audio`
+ replaces the generic primary HAL and its policy. Both need the clean,
+ patched kernel source at `kernel/vizio/XR6P10` on a case-sensitive
+ filesystem for CAF headers. Leave `TARGET_KERNEL_CONFIG` unset: boot and

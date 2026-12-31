@@ -1,0 +1,69 @@
+From ea5a25a2d0b4619c386503dee81be53113c4e262 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:42:23 -0800
+Subject: [PATCH 09/21] XR6P10: document the enforcing GPU ramdisk requirement
+ and observed SwiftShader failure
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ README.md | 24 ++++++++++++++++++------
+ 1 file changed, 18 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index 131083e015c0692c90039aeb7310a4151405736d..709424ab0429e4627216f23bae10e76cbf44ae28 100644
+--- a/README.md
++++ b/README.md
+@@ -1,7 +1,7 @@
+ # Vizio SmartCast XR6P10
+ 
+ `lineage_XR6P10` is an **experimental LineageOS 16.0 (Android 9) build
+-target, not a boot-tested release**. It requires a separate Pie kernel.
++target, not a working release**. It requires a separate Pie kernel.
+ Do not flash these outputs. `omni_XR6P10` remains the
+ standalone TWRP target; its product, fstab files and recovery settings are
+ independent of the Pie ramdisk.
+@@ -44,6 +44,18 @@ symbol resolution, optional HALs or the contents of a separately copied image.
+ 
+ ## Optional hardware builds
+ 
++The software build with `libRS` reached `system_server`, but both boot
++animation and RenderThread faulted on non-executable SwiftShader JIT pages.
++Pie forbids `execmem` in `system_server`. Keep SELinux enforcing; skipping
++the boot animation would not fix RenderThread.
++
++**GPU support requires matching boot and system images.** The software
++ramdisk lacks the `/dev/kgsl-3d0` label and the KGSL and ION permission
++rules. On this non-Treble device, `/ueventd.qcom.rc`, the device and
++service contexts and the monolithic `/sepolicy` are loaded from the
++ramdisk, not the mounted system. Check the packed boot image for those
++inputs and the unchanged Pie kernel, not just the system-side EGL files.
++
+ The default build does not require a vendor tree. For private hardware
+ builds, use the companion `vendor-port` extractor (local revision `9671820`)
+ with a matching stock system image. Its output belongs at
+@@ -55,11 +67,11 @@ Start with one feature and use a separate output directory so the
+ software-only images remain available. For example:
+ 
+ ```sh
+-export OUT_DIR=out-xr6p10-battery
+-export XR6P10_VENDOR_FEATURES=battery
++export OUT_DIR=out-xr6p10-gpu
++export XR6P10_VENDOR_FEATURES=gpu
+ source build/envsetup.sh
+ lunch lineage_XR6P10-userdebug
+-m bootimage recoveryimage systemimage
++m bootimage systemimage
+ ```
+ 
+ Supported names are `gpu`, `audio`, `thermal`, `battery` and `wlan`,
+@@ -138,8 +150,8 @@ USB activation and host authorization remain under platform control.
+ 
+ ## Bring-up order
+ 
+-No proprietary binaries are added to the default product. The following are initial
+-software paths and hardware dependencies, not results of a device test.
++No proprietary binaries are added to the default product. The following
++hardware paths still need validation.
+ 
+ The raw stock system image contains `/system/bin/wcnss_service`,
+ `/system/bin/vm_bms`, `/system/vendor/bin/thermal-engine` and

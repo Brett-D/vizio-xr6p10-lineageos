@@ -1,0 +1,30 @@
+From 5678e0e2f48c0ce18b4418dd7c84a3fd9e629be4 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:26:45 -0800
+Subject: [PATCH 28/37] vendor-port: add a debug switch for the lowest GPU
+ speed
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/init/perf-test.rc | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/vendor-port/init/perf-test.rc b/vendor-port/init/perf-test.rc
+index aa164c788e78f110fefb848851a0cd294cd356de..1ec550c163a5f55bb20d1e7f5bd7ab63822430fa 100644
+--- a/vendor-port/init/perf-test.rc
++++ b/vendor-port/init/perf-test.rc
+@@ -30,6 +30,11 @@ on property:debug.xr6p10.mem=normal && property:ro.debuggable=1
+     write /sys/class/devfreq/qcom,cpubw.64/min_freq 0
+     write /sys/class/devfreq/qcom,gpubw.61/min_freq 0
+ 
++# Lowest GPU speed while it is drawing: 0 is 550 MHz, 1 is 465, 2 is 400. The GPU
++# still turns off when idle.
++on property:debug.xr6p10.gpumin=* && property:ro.debuggable=1
++    write /sys/class/kgsl/kgsl-3d0/min_pwrlevel ${debug.xr6p10.gpumin}
++
+ # The power HAL raises the CPU speed on touch. "off" stops it from doing so.
+ on property:debug.xr6p10.boost=off && property:ro.debuggable=1
+     chown root root /sys/devices/system/cpu/cpu0/cpufreq/interactive/boostpulse
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,660 @@
+From bcd10bbef9ab03138d2e48e9e5c9704c9dccbb61 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 18:02:46 -0800
+Subject: [PATCH 01/21] XR6P10: add an ARM32 LineageOS 16 bring-up target
+ alongside Omni recovery
+
+Use the measured eMMC layout, a non-Treble ramdisk, software rendering and explicit device policy. Keep the prebuilt for packing tests and document the missing Binder contexts and hardware prerequisites.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .gitattributes                                |   9 ++
+ AndroidProducts.mk                            |   9 +-
+ BoardConfig.mk                                | 108 ++++++++++-------
+ README.md                                     | 102 +++++++++++++++-
+ device.mk                                     |  87 +++++++++++++
+ keylayout/ft5x06_ts.kl                        |   4 +
+ keylayout/gpio-keys.kl                        |   5 +
+ lineage_XR6P10.mk                             |  16 +++
+ manifest.xml                                  | 114 ++++++++++++++++++
+ media_codecs.xml                              |   5 +
+ .../base/core/res/res/values/config.xml       |   6 +
+ permissions/tablet.xml                        |   8 ++
+ rootdir/fstab.qcom                            |  10 ++
+ rootdir/init.qcom.rc                          |  15 +++
+ rootdir/init.recovery.qcom.rc                 |   2 +
+ sepolicy/device.te                            |   3 +
+ sepolicy/file_contexts                        |  12 ++
+ 17 files changed, 468 insertions(+), 47 deletions(-)
+ create mode 100644 .gitattributes
+ create mode 100644 device.mk
+ create mode 100644 keylayout/ft5x06_ts.kl
+ create mode 100644 keylayout/gpio-keys.kl
+ create mode 100644 lineage_XR6P10.mk
+ create mode 100644 manifest.xml
+ create mode 100644 media_codecs.xml
+ create mode 100644 overlay/frameworks/base/core/res/res/values/config.xml
+ create mode 100644 permissions/tablet.xml
+ create mode 100644 rootdir/fstab.qcom
+ create mode 100644 rootdir/init.qcom.rc
+ create mode 100644 rootdir/init.recovery.qcom.rc
+ create mode 100644 sepolicy/device.te
+ create mode 100644 sepolicy/file_contexts
+
+diff --git a/.gitattributes b/.gitattributes
+new file mode 100644
+index 0000000000000000000000000000000000000000..4705ac42bfa5ecfd912e3b27d121aa4c7c36ee87
+--- /dev/null
++++ b/.gitattributes
+@@ -0,0 +1,9 @@
++/AndroidProducts.mk text eol=lf
++/BoardConfig.mk text eol=lf
++/device.mk text eol=lf
++/lineage_XR6P10.mk text eol=lf
++/rootdir/* text eol=lf
++/sepolicy/* text eol=lf
++*.kl text eol=lf
++*.xml text eol=lf
++/kernel binary
+diff --git a/AndroidProducts.mk b/AndroidProducts.mk
+index dda01118c4ef8dd59a811ff717dfdadb5192ad82..0877723224c3e1a2faa5bd11837b2520dd38b91d 100644
+--- a/AndroidProducts.mk
++++ b/AndroidProducts.mk
+@@ -1,2 +1,7 @@
+-PRODUCT_MAKEFILES := \
+-    $(LOCAL_DIR)/omni_XR6P10.mk
+\ No newline at end of file
++PRODUCT_MAKEFILES := \
++    $(LOCAL_DIR)/omni_XR6P10.mk
++
++# The standalone Omni recovery tree does not contain Lineage product files.
++ifneq ($(wildcard vendor/lineage/config/common_mini_tablet_wifionly.mk),)
++PRODUCT_MAKEFILES += $(LOCAL_DIR)/lineage_XR6P10.mk
++endif
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 12b7a0a88d55449bbcd502552367989c3ccf0f0c..563b337ef3b7e2fdc76824e50817300276ebc895 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -1,41 +1,67 @@
+-# Architecture
+-TARGET_ARCH := arm
+-TARGET_ARCH_VARIANT := armv7-a-neon
+-TARGET_CPU_ABI := armeabi-v7a
+-TARGET_CPU_ABI2 := armeabi
+-TARGET_CPU_SMP := true
+-TARGET_CPU_VARIANT := cortex-a7
+-
+-# Board
+-TARGET_BOARD_PLATFORM := msm8916
+-TARGET_BOOTLOADER_BOARD_NAME := msm8916
+-TARGET_NO_BOOTLOADER := true
+-
+-# Init
+-TARGET_PLATFORM_DEVICE_BASE := /devices/soc.0/
+-
+-# Kernel
+-TARGET_PREBUILT_KERNEL := device/vizio/XR6P10/kernel
+-BOARD_KERNEL_CMDLINE := console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom user_debug=23 msm_rtb.filter=0x3F ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1
+-BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
+-BOARD_KERNEL_BASE := 0x80000000
+-BOARD_KERNEL_PAGESIZE := 2048
+-BOARD_MKBOOTIMG_ARGS := --kernel_offset 0x00008000 --ramdisk_offset 0x01000000 --tags_offset 0x00000100
+-
+-# Recovery
+-TARGET_USERIMAGES_USE_EXT4 := true
+-BOARD_HAS_LARGE_FILESYSTEM := true
+-BOARD_SUPPRESS_SECURE_ERASE := true
+-
+-# USB Mounting
+-TARGET_USE_CUSTOM_LUN_FILE_PATH := /sys/devices/platform/msm_hsusb/gadget/lun0/file
+-
+-# TWRP-Specific
+-TARGET_RECOVERY_FSTAB := device/vizio/XR6P10/twrp.fstab
+-TARGET_RECOVERY_PIXEL_FORMAT := "RGBX_8888"
+-TARGET_RECOVERY_QCOM_RTC_FIX := true
+-BOARD_HAS_NO_REAL_SDCARD := true
+-RECOVERY_SDCARD_ON_DATA := true
+-TW_THEME := portrait_hdpi
+-TW_INPUT_BLACKLIST := "hbtp_vm"
+-TW_INCLUDE_CRYPTO := true
+\ No newline at end of file
++# Architecture
++TARGET_ARCH := arm
++TARGET_CPU_ABI := armeabi-v7a
++TARGET_CPU_ABI2 := armeabi
++TARGET_CPU_SMP := true
++
++# Board
++TARGET_BOARD_PLATFORM := msm8916
++TARGET_BOOTLOADER_BOARD_NAME := msm8916
++TARGET_NO_BOOTLOADER := true
++
++# Init
++TARGET_PLATFORM_DEVICE_BASE := /devices/soc.0/
++
++# Kernel
++TARGET_PREBUILT_KERNEL := device/vizio/XR6P10/kernel
++BOARD_KERNEL_BASE := 0x80000000
++BOARD_KERNEL_PAGESIZE := 2048
++BOARD_MKBOOTIMG_ARGS := --kernel_offset 0x00008000 --ramdisk_offset 0x01000000 --tags_offset 0x00000100
++
++TARGET_USERIMAGES_USE_EXT4 := true
++BOARD_HAS_LARGE_FILESYSTEM := true
++
++ifeq ($(TARGET_PRODUCT),omni_XR6P10)
++TARGET_ARCH_VARIANT := armv7-a-neon
++TARGET_CPU_VARIANT := cortex-a7
++BOARD_KERNEL_CMDLINE := console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom user_debug=23 msm_rtb.filter=0x3F ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1
++BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
++BOARD_SUPPRESS_SECURE_ERASE := true
++
++# USB Mounting
++TARGET_USE_CUSTOM_LUN_FILE_PATH := /sys/devices/platform/msm_hsusb/gadget/lun0/file
++
++# TWRP-Specific
++TARGET_RECOVERY_FSTAB := device/vizio/XR6P10/twrp.fstab
++TARGET_RECOVERY_PIXEL_FORMAT := "RGBX_8888"
++TARGET_RECOVERY_QCOM_RTC_FIX := true
++BOARD_HAS_NO_REAL_SDCARD := true
++RECOVERY_SDCARD_ON_DATA := true
++TW_THEME := portrait_hdpi
++TW_INPUT_BLACKLIST := "hbtp_vm"
++TW_INCLUDE_CRYPTO := true
++endif
++
++ifeq ($(TARGET_PRODUCT),lineage_XR6P10)
++DEVICE_PATH := device/vizio/XR6P10
++
++TARGET_ARCH_VARIANT := armv8-a
++TARGET_CPU_VARIANT := cortex-a53
++TARGET_USES_64_BIT_BINDER := false
++BOARD_USES_QCOM_HARDWARE := true
++BOARD_KERNEL_IMAGE_NAME := zImage-dtb
++BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom androidboot.bootdevice=7824900.sdhci
++
++# XR6P10.03.02.00.04 eMMC capacities, in bytes. Do not generate userdata.img.
++BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432
++BOARD_RECOVERYIMAGE_PARTITION_SIZE := 33554432
++BOARD_SYSTEMIMAGE_PARTITION_SIZE := 2684354560
++BOARD_CACHEIMAGE_PARTITION_SIZE := 1126170624
++BOARD_CACHEIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_USERDATAIMAGE_FILE_SYSTEM_TYPE := ext4
++BOARD_ROOT_EXTRA_FOLDERS += firmware persist
++TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/rootdir/fstab.qcom
++BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy
++DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/manifest.xml
++USE_XML_AUDIO_POLICY_CONF := 1
++endif
+diff --git a/README.md b/README.md
+index 8f7549d29322cb4ebaedf73c09ac282ae35fca12..30e4d21e9a5dba77d378094098b3638fed22503a 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,98 @@
+-TWRP device tree for the Vizio Smartcast XR6P10
+-========================================================
+-
+-For building TWRP only.
+\ No newline at end of file
++# Vizio SmartCast XR6P10
++
++`lineage_XR6P10` is an **experimental LineageOS 16.0 (Android 9) build
++target, not a bootable release**. The stock kernel lacks the Binder devices
++required by Pie. Do not flash these outputs. `omni_XR6P10` remains the
++standalone TWRP target; its product, fstab files and recovery settings are
++independent of the Pie ramdisk.
++
++## Building
++
++Place this checkout at `device/vizio/XR6P10` in a separate, complete Linux
++LineageOS `lineage-16.0` source tree, including `vendor/lineage`, Lineage
++policy, the MSM8916 CAF projects and AOSP SwiftShader. From its root:
++
++```sh
++source build/envsetup.sh
++lunch lineage_XR6P10-userdebug
++m bootimage systemimage
++```
++
++For the original Omni tree, use `lunch omni_XR6P10-eng` and `m recoveryimage`
++instead. Never share the build output directory between the two trees.
++The Lineage product is registered only when its Wi-Fi tablet configuration
++is present. The Pie recovery target is not TWRP.
++
++## Board and storage
++
++Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039
++(SoC ID 241), Qualcomm `msm8916` platform, ARM32 only. This is a legacy
++ramdisk with `/system` mounted from `init.qcom.rc` and `/vendor` pointing
++to `/system/vendor`, not a Treble or system-as-root layout.
++
++| eMMC name | Partition | Bytes | Use |
++| --- | --- | ---: | --- |
++| modem | 1 | 67108864 | `/firmware`, read-only vfat |
++| boot | 20 | 33554432 | Boot image |
++| recovery | 21 | 33554432 | Separate recovery image |
++| persist | 23 | 33554432 | Calibration, mounted read-only without journal replay |
++| cache | 28 | 1126170624 | ext4 |
++| system | 29 | 2684354560 | ext4, read-only |
++| userdata | 30 | 11339283968 | `/data`, ext4 |
++
++These are measured partition capacities (512-byte sectors), not filesystem
++sizes. The recovery tree suggests `encryptable=footer`; stock fstab and
++the actual footer reservation remain unverified. The Pie fstab does not
++request automatic formatting, and the product deliberately omits a userdata
++image size. Do not use this build to migrate or decrypt existing data.
++
++## Kernel gate
++
++The existing `kernel` is a 15,453,686-byte ARM zImage, SHA-256
++`5e39aac02cfabd963371e6749b95d13671e5245831d2aac9bd7bdfa1e51b84a6`.
++Its release `3.10.49-gebb1e9d-00066-gb814194` matches stock. There are
++50 flattened device trees starting at byte 6,490,168. The two MSM8939
++VIZIO-PSERIES variants include the NT35596 panel and SKUK sound card.
++Keep the entire image intact; do not append another DTB. The page size
++and load offsets come from the recovery tree, not a verified stock boot
++header. The bootloader's DT selection and final ramdisk still need checking.
++
++1. Obtain the matching Vizio kernel and module sources, including P-series
++   board changes. Recover the baseline with the kernel source's
++   `scripts/extract-ikconfig device/vizio/XR6P10/kernel`; `/proc/config.gz`
++   is disabled. Preserve the panel, touch, battery and board-specific DTs.
++2. Stock exposes only `/dev/binder`. Backport independent Binder contexts
++   and scatter/gather transactions, including `BC_TRANSACTION_SG` and
++   `BC_REPLY_SG`, for [Pie libhwbinder](https://github.com/LineageOS/android_system_libhwbinder/tree/lineage-16.0).
++   Compare the [MSM8916 driver](https://github.com/LineageOS/android_kernel_cyanogen_msm8916/tree/lineage-16.0/drivers/staging/android);
++   it is **not** a replacement Vizio kernel. Set
++   `CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"` after the
++   backport. Keep `CONFIG_ANDROID_BINDER_IPC_32BIT=y` paired with
++   `TARGET_USES_64_BIT_BINDER := false`. Symlinks cannot provide distinct
++   context managers. Check all three service managers before HAL bring-up.
++3. SELinux policy version 30 matches Pie. Keep enforcement and neverallow
++   checks on. Stock has seccomp filters, ashmem, ION, sync, ext4 security
++   labels, swap, zRAM and the in-kernel low-memory killer. `CONFIG_CPUSETS`
++   and `CONFIG_MEMCG` are off; evaluate enabling both for Pie's process
++   groups and memory accounting. Check filesystem features, USB gadget
++   functions and suspend/resume on the rebuilt kernel.
++
++## Bring-up order
++
++No proprietary binaries are added to the product. The following are initial
++software paths and hardware dependencies, not results of a device test.
++
++| Area | Initial path and remaining work |
++| --- | --- |
++| Input | The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
++| Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
++| Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Validate WCNSS startup, `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the Wi-Fi HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
++| Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
++| Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Check `battery`, `bms` and `usb` readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. The recovery-only sleep-disable argument is not passed to Lineage. |
++| Other hardware | MPU6500 and TMD27713 sensors, Bluetooth and cameras are not integrated. Do not advertise these features before their services and policy are validated. |
++
++For 2 GiB RAM the product starts with `core_base` plus the Lineage mini
++Wi-Fi tablet profile, not the phone or full app set. It omits the cellular
++and print services from `core.mk`, uses the 2 GiB tablet heap profile and
++`speed-profile` for system server, and requests the stock 512 MiB zRAM size.
++Measure memory pressure and graphics load before further tuning.
+diff --git a/device.mk b/device.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..23c31b14a6ab46b4f805787cbac56038ec3027e2
+--- /dev/null
++++ b/device.mk
+@@ -0,0 +1,87 @@
++LOCAL_PATH := device/vizio/XR6P10
++
++# Start below core.mk: no TeleService, Telecom, MmsService or print services.
++PRODUCT_PACKAGES += \
++    CaptivePortalLogin \
++    CertInstaller \
++    DocumentsUI \
++    DownloadProviderUi \
++    ExternalStorageProvider \
++    FusedLocation \
++    InputDevices \
++    KeyChain \
++    Keyguard \
++    Settings \
++    SettingsIntelligence \
++    SystemUI \
++    VpnDialogs \
++    netutils-wrapper-1.0
++
++PRODUCT_SYSTEM_SERVER_APPS += FusedLocation InputDevices KeyChain
++PRODUCT_SYSTEM_SERVER_COMPILER_FILTER := speed-profile
++$(call inherit-product, frameworks/native/build/tablet-7in-xhdpi-2048-dalvik-heap.mk)
++
++DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/overlay
++PRODUCT_AAPT_CONFIG := normal large xlarge hdpi xhdpi xxhdpi
++PRODUCT_AAPT_PREF_CONFIG := xxhdpi
++TARGET_SCREEN_WIDTH := 1080
++TARGET_SCREEN_HEIGHT := 1920
++PRODUCT_PROPERTY_OVERRIDES += \
++    ro.radio.noril=true \
++    ro.sf.lcd_density=400
++
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/rootdir/fstab.qcom:root/fstab.qcom \
++    $(LOCAL_PATH)/rootdir/init.qcom.rc:root/init.qcom.rc \
++    $(LOCAL_PATH)/rootdir/init.recovery.qcom.rc:root/init.recovery.qcom.rc \
++    $(LOCAL_PATH)/keylayout/ft5x06_ts.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/ft5x06_ts.kl \
++    $(LOCAL_PATH)/keylayout/gpio-keys.kl:$(TARGET_COPY_OUT_VENDOR)/usr/keylayout/gpio-keys.kl \
++    $(LOCAL_PATH)/permissions/tablet.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/tablet.xml \
++    frameworks/native/data/etc/android.hardware.touchscreen.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.xml
++
++# Pie HwcLoader adapts the gralloc framebuffer when no hwcomposer is installed.
++PRODUCT_PACKAGES += \
++    android.hardware.graphics.allocator@2.0-impl \
++    android.hardware.graphics.allocator@2.0-service \
++    android.hardware.graphics.composer@2.1-impl \
++    android.hardware.graphics.mapper@2.0-impl \
++    gralloc.default \
++    libEGL_swiftshader \
++    libGLESv1_CM_swiftshader \
++    libGLESv2_swiftshader
++
++PRODUCT_PROPERTY_OVERRIDES += \
++    ro.hardware.egl=swiftshader \
++    ro.opengles.version=131072
++
++PRODUCT_PACKAGES += \
++    android.hardware.keymaster@3.0-impl \
++    android.hardware.keymaster@3.0-service \
++    android.hardware.light@2.0-impl \
++    android.hardware.light@2.0-service \
++    android.hardware.power@1.0-impl \
++    android.hardware.power@1.0-service \
++    lights.msm8916 \
++    power.default
++
++# Keep AudioFlinger running without opening the unvalidated SKUK hardware.
++PRODUCT_PACKAGES += \
++    android.hardware.audio@2.0-impl \
++    android.hardware.audio@2.0-service \
++    android.hardware.audio.effect@2.0-impl \
++    audio.primary.default \
++    audio.r_submix.default
++
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/media_codecs.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs.xml \
++    frameworks/av/media/libstagefright/data/media_codecs_google_audio.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_audio.xml \
++    frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml
++
++audio_config := frameworks/av/services/audiopolicy/config
++PRODUCT_COPY_FILES += \
++    frameworks/av/media/libeffects/data/audio_effects.conf:system/etc/audio_effects.conf \
++    $(audio_config)/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
++    $(audio_config)/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml \
++    $(audio_config)/r_submix_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/r_submix_audio_policy_configuration.xml \
++    $(audio_config)/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
++    $(audio_config)/default_volume_tables.xml:$(TARGET_COPY_OUT_VENDOR)/etc/default_volume_tables.xml
+diff --git a/keylayout/ft5x06_ts.kl b/keylayout/ft5x06_ts.kl
+new file mode 100644
+index 0000000000000000000000000000000000000000..116df045c7bdc4b09d6a3f0188b3604346734476
+--- /dev/null
++++ b/keylayout/ft5x06_ts.kl
+@@ -0,0 +1,4 @@
++key 139 MENU
++key 158 BACK
++key 172 HOME
++key 217 SEARCH
+diff --git a/keylayout/gpio-keys.kl b/keylayout/gpio-keys.kl
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf1ebbac789f0a39dbff8f84e742bbc484998ae9
+--- /dev/null
++++ b/keylayout/gpio-keys.kl
+@@ -0,0 +1,5 @@
++key 102 HOME
++key 114 VOLUME_DOWN
++key 115 VOLUME_UP
++key 528 FOCUS
++key 766 CAMERA
+diff --git a/lineage_XR6P10.mk b/lineage_XR6P10.mk
+new file mode 100644
+index 0000000000000000000000000000000000000000..262b0b056a6c25faa9786761dbb9c768ecc43b7f
+--- /dev/null
++++ b/lineage_XR6P10.mk
+@@ -0,0 +1,16 @@
++$(call inherit-product, $(SRC_TARGET_DIR)/product/product_launched_with_m.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/core_base.mk)
++$(call inherit-product, $(SRC_TARGET_DIR)/product/languages_small.mk)
++$(call inherit-product, frameworks/base/data/fonts/fonts.mk)
++$(call inherit-product, frameworks/base/data/keyboards/keyboards.mk)
++$(call inherit-product, external/roboto-fonts/fonts.mk)
++$(call inherit-product, external/noto-fonts/fonts.mk)
++$(call inherit-product, device/vizio/XR6P10/device.mk)
++$(call inherit-product, vendor/lineage/config/common_mini_tablet_wifionly.mk)
++
++PRODUCT_DEVICE := XR6P10
++PRODUCT_NAME := lineage_XR6P10
++PRODUCT_BRAND := VIZIO
++PRODUCT_MODEL := XR6P10
++PRODUCT_MANUFACTURER := VIZIO
++PRODUCT_CHARACTERISTICS := tablet,nosdcard
+diff --git a/manifest.xml b/manifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..0a2ffd8e0c1d51575ba22c236ecdd6ff03d19bb7
+--- /dev/null
++++ b/manifest.xml
+@@ -0,0 +1,114 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.audio</name>
++        <transport>hwbinder</transport>
++        <version>2.0</version>
++        <interface>
++            <name>IDevicesFactory</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.audio.effect</name>
++        <transport>hwbinder</transport>
++        <version>2.0</version>
++        <interface>
++            <name>IEffectsFactory</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.cas</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IMediaCasService</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.configstore</name>
++        <transport>hwbinder</transport>
++        <version>1.1</version>
++        <interface>
++            <name>ISurfaceFlingerConfigs</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.graphics.allocator</name>
++        <transport>hwbinder</transport>
++        <version>2.0</version>
++        <interface>
++            <name>IAllocator</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.graphics.composer</name>
++        <transport arch="32">passthrough</transport>
++        <version>2.1</version>
++        <interface>
++            <name>IComposer</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.graphics.mapper</name>
++        <transport arch="32">passthrough</transport>
++        <version>2.0</version>
++        <interface>
++            <name>IMapper</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.health</name>
++        <transport>hwbinder</transport>
++        <version>2.0</version>
++        <interface>
++            <name>IHealth</name>
++            <instance>backup</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.keymaster</name>
++        <transport>hwbinder</transport>
++        <version>3.0</version>
++        <interface>
++            <name>IKeymasterDevice</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.light</name>
++        <transport>hwbinder</transport>
++        <version>2.0</version>
++        <interface>
++            <name>ILight</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.media.omx</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IOmx</name>
++            <instance>default</instance>
++        </interface>
++        <interface>
++            <name>IOmxStore</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++    <hal format="hidl">
++        <name>android.hardware.power</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>IPower</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/media_codecs.xml b/media_codecs.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c2decedeca6f08295d39bf3229e738985ad9b73b
+--- /dev/null
++++ b/media_codecs.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<MediaCodecs>
++    <Include href="media_codecs_google_audio.xml" />
++    <Include href="media_codecs_google_video_le.xml" />
++</MediaCodecs>
+diff --git a/overlay/frameworks/base/core/res/res/values/config.xml b/overlay/frameworks/base/core/res/res/values/config.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fa601c9626f8c067a545fe468ceba82f8d89895
+--- /dev/null
++++ b/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_voice_capable">false</bool>
++    <bool name="config_sms_capable">false</bool>
++    <bool name="config_showNavigationBar">true</bool>
++</resources>
+diff --git a/permissions/tablet.xml b/permissions/tablet.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a110592a5de566bf4db382d54a8199ba15fa1bd
+--- /dev/null
++++ b/permissions/tablet.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<permissions>
++    <feature name="android.hardware.screen.portrait" />
++    <feature name="android.hardware.screen.landscape" />
++    <feature name="android.software.home_screen" />
++    <feature name="android.software.input_methods" />
++    <feature name="android.software.app_widgets" />
++</permissions>
+diff --git a/rootdir/fstab.qcom b/rootdir/fstab.qcom
+new file mode 100644
+index 0000000000000000000000000000000000000000..937a9301f675c4293b0eb5c230bbdbac364a3edb
+--- /dev/null
++++ b/rootdir/fstab.qcom
+@@ -0,0 +1,10 @@
++# src                                        mount       type  mount flags                                               fs_mgr flags
++/dev/block/bootdevice/by-name/system         /system     ext4  ro,discard                                                wait
++/dev/block/bootdevice/by-name/cache          /cache      ext4  nosuid,nodev,noatime                                      wait,check
++/dev/block/bootdevice/by-name/userdata       /data       ext4  nosuid,nodev,noatime,discard,noauto_da_alloc              wait,check,encryptable=footer
++/dev/block/bootdevice/by-name/persist        /persist    ext4  ro,noload,nosuid,nodev,noexec                             wait
++/dev/block/bootdevice/by-name/modem          /firmware   vfat  ro,nosuid,nodev,noexec,uid=1000,gid=1000,fmask=0337,dmask=0227,context=u:object_r:vendor_xr6p10_firmware:s0 wait
++/dev/block/bootdevice/by-name/boot           /boot       emmc  defaults                                                  defaults
++/dev/block/bootdevice/by-name/recovery       /recovery   emmc  defaults                                                  defaults
++/dev/block/bootdevice/by-name/misc           /misc       emmc  defaults                                                  defaults
++/dev/block/zram0                             none        swap  defaults                                                  zramsize=536870912
+diff --git a/rootdir/init.qcom.rc b/rootdir/init.qcom.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..fad329bfcf715e0529b9b2ee9e662caa19f6e21b
+--- /dev/null
++++ b/rootdir/init.qcom.rc
+@@ -0,0 +1,15 @@
++on early-fs
++    wait /dev/block/platform/soc.0/${ro.boot.bootdevice}
++    symlink /dev/block/platform/soc.0/${ro.boot.bootdevice} /dev/block/bootdevice
++
++on fs
++    mount_all /fstab.qcom
++
++on post-fs
++    swapon_all /fstab.qcom
++
++on boot
++    chown system system /sys/class/leds/lcd-backlight/brightness
++    chmod 0660 /sys/class/leds/lcd-backlight/brightness
++    chown system system /sys/class/leds/button-backlight/brightness
++    chmod 0660 /sys/class/leds/button-backlight/brightness
+diff --git a/rootdir/init.recovery.qcom.rc b/rootdir/init.recovery.qcom.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..e725078b65153e8dd7a7af9050d5142ed335073a
+--- /dev/null
++++ b/rootdir/init.recovery.qcom.rc
+@@ -0,0 +1,2 @@
++on init
++    symlink /dev/block/platform/soc.0/${ro.boot.bootdevice} /dev/block/bootdevice
+diff --git a/sepolicy/device.te b/sepolicy/device.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..694b5e9a914a0d1c61779f8cb464d625d7d58740
+--- /dev/null
++++ b/sepolicy/device.te
+@@ -0,0 +1,3 @@
++type vendor_xr6p10_firmware_block_device, dev_type;
++type vendor_xr6p10_persist_block_device, dev_type;
++type vendor_xr6p10_firmware, fs_type, contextmount_type;
+diff --git a/sepolicy/file_contexts b/sepolicy/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..1e2e7b00640c9808a4d3c395fbfbabe2314b8c2f
+--- /dev/null
++++ b/sepolicy/file_contexts
+@@ -0,0 +1,12 @@
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/boot       u:object_r:boot_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/recovery   u:object_r:recovery_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/misc       u:object_r:misc_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/system     u:object_r:system_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/userdata   u:object_r:userdata_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/cache      u:object_r:cache_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/modem      u:object_r:vendor_xr6p10_firmware_block_device:s0
++/dev/block/platform/soc\.0/7824900\.sdhci/by-name/persist    u:object_r:vendor_xr6p10_persist_block_device:s0
++/dev/block/zram0                                           u:object_r:swap_block_device:s0
++
++/sys/devices/.*/leds/(lcd|button)-backlight(/.*)?           u:object_r:sysfs_leds:s0
++/sys/devices/.*/power_supply/(battery|bms|usb)(/.*)?        u:object_r:sysfs_batteryinfo:s0

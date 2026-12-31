@@ -1,0 +1,76 @@
+XR6P10 ARM64 feasibility | LineageOS 23.2 (Android 16)
+
+This is a system-image sizing experiment, not a bootable product. The
+ARM32 Pie device tree and standalone Omni recovery are separate. Place
+device/vizio/XR6P10 only in a separate 23.2 tree with a separate OUT_DIR.
+Never flash a standalone sizing image or reuse Pie userdata for Android 16.
+
+Build assumptions
+
+* LineageOS/android_device_mainline_qcom-common 829c9367 (optional/options.mk
+  explicitly maps msm8939 to msm8916) and android_device_mainline_common
+  5c5fd330. Use the matching 23.2 dependency closure, including Mesa,
+  minigbm-upstream, drm_hwcomposer-upstream, Linux firmware module
+  definitions and tinyhal. No Xiaomi device, modem or generic lk2nd build.
+* Single arm64-v8a ABI, core_64_bit_only, generic_no_telephony and the mini
+  Wi-Fi tablet configuration with Go defaults. A 64-bit kernel with COMPAT
+  does not add Android 32-bit library or APK support. No ARM32 Pie HAL reuse.
+* The Make fragment probe resolved the above selection, Launcher3QuickStepGo,
+  low_ram, Mesa EGL, Freedreno, DRM composer, TinyHAL and AIDL health.
+  It did not evaluate all Android platform includes, Kati, Soong, SELinux,
+  VINTF, final packages or size. Build systemimage and check the expanded
+  filesystem and installed files, not the size of a sparse or zipped image.
+* The stock GPT has no separate vendor, super, metadata or vbmeta. Static
+  system-as-root, system/vendor, product and system_ext must share p29 ext4
+  (2684354560 bytes). Persist is read-only with no journal replay. The fstab
+  deliberately has no /data entry or formatting flags. Require an explicit
+  encrypted-data migration plan and a verified recovery path first.
+* No boot/recovery/kernel image target. The 32 MiB boot partition would
+  have 33030144 bytes for an inner OS after a 512 KiB second-stage prefix.
+  Recovery is separate. ARM64 probe offsets are not stock ARM32 offsets.
+
+Evidence and next checks
+
+* lk2nd recognized the Vizio board, HS200 eMMC and the AUO NT35596 video
+  panel (1080x1920 RGB888 splash). A fastboot OKAY or timed return does not
+  establish that Linux ran. Require an on-device kernel log and an aarch64
+  userspace report. A splash screen does not establish DRM acceleration.
+* Linux 6.12.124 MSM8939/PM8916: two probe DTBs rebuilt and 26 selected
+  driver and Binder objects compiled as AArch64. This was not a linked
+  Android kernel. The hardware-stage DT selects I2C, Pronto and voltage
+  monitoring; it does not enable native display, GPU, audio or charging.
+* Vizio P-series board subtype 7: FT5446DQS on I2C5 at 0x38, GPIO12 reset,
+  GPIO13 interrupt, L17/L6. Validate the edt-ft5x06 compatibility choice,
+  orientation, five contacts and wake. MPU6500 on I2C2 at 0x68 uses L6 and
+  IRQ115 falling. TMD27713 at 0x39 uses L9/L6 and IRQ113. Validate the
+  APDS9930 compatibility choice and rail dependencies before relying on IIO.
+* Display needs MDP5, DSI0, panel sequencing and backlight. Adreno 405 uses
+  the A420 microcode family. Check IOMMU, Mesa GLES and hardware composition;
+  no Vulkan claim. Venus requires a device node, clocks, IOMMU and Codec2,
+  not just a memory reservation.
+* Pronto requires WCNSS remoteproc, wcnss_ctrl and wcn36xx. Firmware and
+  per-device NV must be available at request time. Keep factory calibration
+  private, do not use another device's NV, and do not reuse the Pie module.
+  Confirm scan, association, reconnect, resume and sustained streaming.
+* Verify LPASS ownership before selecting direct APQ8016 vs QDSP6/MPSS.
+  Confirm internal WCD, PA GPIO1, switch GPIO0, routing XML, 48 kHz primary,
+  wired jack, mic and long media playback. Peripheral USB does not prove
+  host mode, USB audio output or simultaneous charging. Validate role and
+  VBUS management separately. Battery requirements: health-contract.txt.
+
+Release gates
+
+* Android 16 kernel checks against the LLVM probe left ASHMEM, CPU_FREQ_TIMES,
+  DM_DEFAULT_KEY, NETFILTER_XT_MATCH_QUOTA2, NETFILTER_XT_MATCH_QUOTA2_LOG
+  and UID_SYS_STATS unresolved. Reconcile exact Android common kernel and
+  VINTF requirements. Keep SELinux enforcing and auditing enabled. Validate
+  Binder, PSI, BPF, seccomp, hardening, FBE, keys, HAL manifests, rollback
+  and update provenance. Software KeyMint/Gatekeeper are not hardware-backed.
+  The stock Android patch date placeholder is not verified vendor coverage.
+* On 2 GiB, compare identical cold/warm workloads across at least three
+  repeats. Historical Pie median per-run p95 was 30 ms in Launcher and 16 ms
+  in Settings under the normal profile. Re-establish matched baselines.
+  Check frame deadlines, RAM, PSI, LMKD kills, zRAM churn, sustained heat,
+  unplugged idle drain and suspend/wake. USB-powered samples do not measure
+  battery life. Do not call the port faster, secure or stable from build
+  results alone.

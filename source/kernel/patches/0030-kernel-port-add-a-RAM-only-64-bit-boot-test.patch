@@ -1,0 +1,498 @@
+From a2cc5b5c0c25a7807ccb1e3b29a5567c227e8c45 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 16:50:52 -0800
+Subject: [PATCH 30/37] kernel-port: add a RAM-only 64-bit boot test
+
+lk2nd and Linux 6.12 with a minimal XR6P10 device tree. Built and started in QEMU; not run on the tablet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/linux-6.12.md           |  60 ++++++++++---
+ kernel-port/linux-6.12/build.sh     |  40 +++++++++
+ kernel-port/linux-6.12/linux.patch  | 132 ++++++++++++++++++++++++++++
+ kernel-port/linux-6.12/lk2nd.patch  |  60 +++++++++++++
+ kernel-port/linux-6.12/test-init.sh |  35 ++++++++
+ kernel-port/linux-6.12/test.config  |  74 ++++++++++++++++
+ 6 files changed, 390 insertions(+), 11 deletions(-)
+ create mode 100644 kernel-port/linux-6.12/build.sh
+ create mode 100644 kernel-port/linux-6.12/linux.patch
+ create mode 100644 kernel-port/linux-6.12/lk2nd.patch
+ create mode 100644 kernel-port/linux-6.12/test-init.sh
+ create mode 100644 kernel-port/linux-6.12/test.config
+
+diff --git a/kernel-port/linux-6.12.md b/kernel-port/linux-6.12.md
+index 6d9116d978e245ed61cb7078bc7d126fc0dab18f..4c80ff4f141358a6f53468e03e3e90ca943ae15c 100644
+--- a/kernel-port/linux-6.12.md
++++ b/kernel-port/linux-6.12.md
+@@ -1,7 +1,9 @@
+ # Linux 6.12 LTS port: starting point
+ 
+-A separate, later project. The Android 9 ROM does not need it. Nothing here has
+-been built or booted. Checked against Linux 6.12.123 and the stock device tree.
++A separate project. The Android 9 ROM does not need it. A small test kernel and the
++`lk2nd` bootloader build from `linux-6.12/`. The kernel starts in QEMU with eight
++cores. Neither has been run on the tablet. Checked against Linux 6.12.124 and the
++stock device tree.
+ 
+ ## Base
+ 
+@@ -12,10 +14,11 @@ plans updates until December 2028, and CIP until 2035.
+ 
+ ## First two gates
+ 
+-1. **Starting a 64-bit kernel.** The tablet's bootloader is 32-bit and its firmware
+-   has no PSCI. `lk2nd`, a small second bootloader that runs from the boot partition,
+-   handles this on similar devices. Whether the XR6P10's TrustZone firmware allows the
+-   switch is unknown. Test this before writing anything else.
++1. **Starting a 64-bit kernel.** Very likely possible, not yet proven. The stock
++   bootloader (`aboot`) is 32-bit and cannot start one, but the firmware under it can:
++   `hyp` is AArch64, and `tz` (`TZ.BF.3.0.C3-00030`) has a handler for SCM call
++   `0x0200010f`, the switch from 32 to 64 bits. `lk2nd` makes that call. It accepts the
++   same 80-byte argument that `lk2nd` sends, once per boot.
+ 2. **All eight cores.** Upstream starts them through the spin table that `lk2nd`
+    provides. The [MSM8939 status page](https://linux-msm.github.io/mainline-status/soc/msm8939)
+    (May 2026) still lists multi-core and CPU speed control as work in progress and CPU
+@@ -25,12 +28,47 @@ plans updates until December 2028, and CIP until 2035.
+ After those, display, audio, Wi-Fi and GPU have upstream drivers for the chip, but each
+ needs the board work below. The upstream battery driver gives voltage, not a percentage.
+ 
++## Test on the tablet
++
++Keep the stock bootloader. `lk2nd` runs after it and replaces nothing. `aboot`, `tz`,
++`hyp` and `sbl1` must never be written: a mistake there may leave the tablet unable to
++start, and an unsigned `aboot` may be refused.
++
++Both images are loaded into RAM only. Do not use any `flash`, `erase` or `oem unlock`
++command. Holding the power button returns to Android.
++
++1. `adb reboot bootloader`, then `fastboot devices`.
++2. `fastboot boot lk2nd.img`. The `lk2nd` menu should appear and `fastboot devices` should
++   list the tablet again. If the stock bootloader refuses, stop: the alternative is to
++   write `lk2nd` to the boot partition, which needs its own decision.
++3. `fastboot oem log`, then `fastboot get_staged lk2nd.log`. Check that it found
++   `Vizio XR6P10` and the panel.
++4. `fastboot boot xr6p10-arm64-test.img`. The screen should show `XR6P10 64-BIT TEST` with
++   `aarch64`, the number of cores, memory, eMMC and temperatures. A USB serial port with a
++   root shell should appear on the PC. `/tmp/report` has the same text.
++5. With the report on screen, swap the USB cable for a plain OTG adapter. If the `usb-id`
++   line changes from `USB-HOST=0` to `USB-HOST=1`, the port's ID pin is on GPIO 110.
++6. It restarts into Android by itself after 15 minutes.
++
++The test sets the eMMC read-only, does not use the charger, panel, GPU or CPU voltage
++drivers, and leaves the USB port in device mode.
++
++If the screen stays blank after step 4, wait for the USB port for two minutes, then hold
++the power button.
++
++## Android
++
++Use a 64-bit system with optional 32-bit apps. LineageOS 23.2 rejects new 32-bit
++handhelds on current kernels. After the board works, move it to Android's own kernel
++branch, `android16-6.12`, which has six options that kernel.org's 6.12 lacks. The stock
++32-bit vendor files cannot be loaded into 64-bit processes, so graphics, audio and Wi-Fi
++use open drivers.
++
+ ## Device tree
+ 
+-Add `arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts`:
++`linux-6.12/linux.patch` has the minimal one. It follows these rules:
+ 
+ - include `msm8939-pm8916.dtsi`;
+-- use `apq8039-t2.dts` as the reference board;
+ - `qcom,msm-id`: APQ8039 revisions 0 and 0x30000 (the tablet's revision is unknown);
+ - `qcom,board-id = <0x1000b 7>, <0x2000b 7>`.
+ 
+@@ -51,7 +89,7 @@ then panel and touch, then GPU, audio and Wi-Fi.
+ 
+ | Part | Connection | 6.12 status |
+ |---|---|---|
+-| CPU regulator SY8827 | I2C `0x60`, 1.05-1.35 V, voltage select GPIO 111 | `fan53555` has SYR827/828 but not this ID |
++| CPU regulator | the stock device tree lists one at I2C `0x60`, but disabled | find out what supplies the CPU before changing its speed |
+ | Touch FT5446DQS | I2C `0x38`, IRQ GPIO 13, reset GPIO 12, 5 contacts | `edt-ft5x06` lacks it; try the FT5426 or FT5452 data |
+ | Motion sensor MPU6500 | I2C `0x68`, IRQ GPIO 115 | `inv_mpu6050` supports it |
+ | Light/proximity TMD27713 | I2C `0x39`, IRQ GPIO 113 | `tsl2772` has TMD2771/2772 only |
+@@ -63,8 +101,8 @@ then panel and touch, then GPU, audio and Wi-Fi.
+ 
+ The touch keys report as codes `0x9e` (Back), `0xac` (Home) and `0x8b` (Menu).
+ 
+-**CPU voltage:** keep the bootloader's voltage and a fixed CPU clock until the
+-SY8827 driver is confirmed on hardware.
++**CPU voltage:** keep the bootloader's voltage and a fixed CPU clock until the CPU's
++supply is confirmed on hardware.
+ 
+ ## Panel
+ 
+diff --git a/kernel-port/linux-6.12/build.sh b/kernel-port/linux-6.12/build.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b728b7b3b66816e149dbb4a707089dc6adf7b879
+--- /dev/null
++++ b/kernel-port/linux-6.12/build.sh
+@@ -0,0 +1,40 @@
++#!/bin/bash
++# Build the RAM-only 64-bit test: lk2nd.img and xr6p10-arm64-test.img.
++# usage: build.sh WORK_DIR BUSYBOX
++# WORK_DIR has lk2nd/ (de1b35f) and linux/ (v6.12.124) with lk2nd.patch and
++# linux.patch applied. BUSYBOX is a static arm64 busybox.
++set -euo pipefail
++here=$(cd "$(dirname "$0")" && pwd)
++busybox=$(realpath "$2")
++cd "$1"
++export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=xr6p10 KBUILD_BUILD_HOST=build
++
++# Always stop in lk2nd's menu. The tablet's bootloader wants an appended device tree.
++make -C lk2nd -j"$(nproc)" TOOLCHAIN_PREFIX=arm-none-eabi- LK2ND_FORCE_FASTBOOT=1 \
++	LK2ND_ADTBS=apq8039-vizio-xr6p10.dtb LK2ND_QCDTBS= lk2nd-msm8916
++
++out=$PWD/out64
++make -C linux O="$out" defconfig
++make -C linux O="$out" mod2noconfig
++{
++	cat "$here/test.config"
++	grep -oE '^config ARCH_[A-Z0-9]+' linux/arch/arm64/Kconfig.platforms |
++		grep -v ARCH_QCOM | sed 's/config \(.*\)/CONFIG_\1=n/'
++} > test.config
++linux/scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" test.config
++make -C linux O="$out" olddefconfig
++make -C linux O="$out" -j"$(nproc)" Image.gz qcom/apq8039-vizio-xr6p10.dtb
++
++rm -rf ramdisk
++mkdir -p ramdisk/{bin,proc,sys,dev,tmp}
++install -m 755 "$busybox" ramdisk/bin/busybox
++install -m 755 "$here/test-init.sh" ramdisk/init
++(cd ramdisk && find . | cpio -o -H newc --quiet | gzip -9) > initrd.gz
++
++cat "$out/arch/arm64/boot/Image.gz" "$out/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dtb" > kernel-dtb
++lk2nd/lk2nd/scripts/mkbootimg --base 0x80000000 --kernel_offset 0x80000 \
++	--ramdisk_offset 0x4000000 --second_offset 0xf00000 --tags_offset 0x3e00000 \
++	--pagesize 2048 --kernel kernel-dtb --ramdisk initrd.gz -o xr6p10-arm64-test.img \
++	--cmdline "console=tty0 lk2nd.pass-simplefb=xrgb8888 clk_ignore_unused pd_ignore_unused regulator_ignore_unused panic=20 fbcon=font:TER16x32"
++cp lk2nd/build-lk2nd-msm8916/lk2nd.img .
++sha256sum lk2nd.img xr6p10-arm64-test.img
+diff --git a/kernel-port/linux-6.12/linux.patch b/kernel-port/linux-6.12/linux.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c697028ae242508e012430c67054661d1221277
+--- /dev/null
++++ b/kernel-port/linux-6.12/linux.patch
+@@ -0,0 +1,132 @@
++From 39fa927ac41640da87541ee188203e611f15fb71 Mon Sep 17 00:00:00 2001
++From: Copilot <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 16:46:01 -0800
++Subject: [PATCH] arm64: dts: qcom: add Vizio XR6P10
++
++---
++ arch/arm64/boot/dts/qcom/Makefile             |   1 +
++ .../boot/dts/qcom/apq8039-vizio-xr6p10.dts    | 100 ++++++++++++++++++
++ 2 files changed, 101 insertions(+)
++ create mode 100644 arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
++
++diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
++index b13c169ec..6c51626b9 100644
++--- a/arch/arm64/boot/dts/qcom/Makefile
+++++ b/arch/arm64/boot/dts/qcom/Makefile
++@@ -7,6 +7,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= apq8016-sbc-usb-host.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8016-sbc-d3-camera-mezzanine.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8016-schneider-hmibsc.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8039-t2.dtb
+++dtb-$(CONFIG_ARCH_QCOM)	+= apq8039-vizio-xr6p10.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8094-sony-xperia-kitakami-karin_windy.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-db820c.dtb
++ dtb-$(CONFIG_ARCH_QCOM)	+= apq8096-ifc6640.dtb
++diff --git a/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
++new file mode 100644
++index 000000000..b22798c31
++--- /dev/null
+++++ b/arch/arm64/boot/dts/qcom/apq8039-vizio-xr6p10.dts
++@@ -0,0 +1,100 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++
+++/dts-v1/;
+++
+++#include "msm8939-pm8916.dtsi"
+++#include <dt-bindings/gpio/gpio.h>
+++#include <dt-bindings/input/input.h>
+++
+++/ {
+++	model = "Vizio XR6P10";
+++	compatible = "vizio,xr6p10", "qcom,apq8039";
+++	chassis-type = "tablet";
+++
+++	aliases {
+++		mmc0 = &sdhc_1; /* eMMC */
+++	};
+++
+++	chosen { };
+++
+++	reserved-memory {
+++		/* The stock kernel never touches this range (modem, ADSP, Pronto). */
+++		firmware@86800000 {
+++			reg = <0x0 0x86800000 0x0 0x5c00000>;
+++			no-map;
+++		};
+++
+++		ramoops@9fe00000 {
+++			compatible = "ramoops";
+++			reg = <0x0 0x9fe00000 0x0 0x200000>;
+++			console-size = <0x100000>;
+++			record-size = <0x20000>;
+++			pmsg-size = <0x20000>;
+++		};
+++	};
+++
+++	gpio-keys {
+++		compatible = "gpio-keys";
+++
+++		pinctrl-0 = <&gpio_keys_default>;
+++		pinctrl-names = "default";
+++
+++		label = "GPIO Buttons";
+++
+++		button-volume-up {
+++			label = "Volume Up";
+++			gpios = <&tlmm 107 GPIO_ACTIVE_LOW>;
+++			linux,code = <KEY_VOLUMEUP>;
+++		};
+++	};
+++
+++	/*
+++	 * The stock device tree names GPIO 110 "usb-id-pin" but does not use it.
+++	 * Report it without changing the USB role until it is confirmed.
+++	 */
+++	usb_id: usb-id {
+++		compatible = "linux,extcon-usb-gpio";
+++		id-gpios = <&tlmm 110 GPIO_ACTIVE_HIGH>;
+++		pinctrl-0 = <&usb_id_default>;
+++		pinctrl-names = "default";
+++	};
+++};
+++
+++&pm8916_resin {
+++	linux,code = <KEY_VOLUMEDOWN>;
+++	status = "okay";
+++};
+++
+++&pm8916_usbin {
+++	status = "okay";
+++};
+++
+++&sdhc_1 {
+++	status = "okay";
+++};
+++
+++&usb {
+++	dr_mode = "peripheral";
+++	extcon = <&pm8916_usbin>;
+++	status = "okay";
+++};
+++
+++&usb_hs_phy {
+++	extcon = <&pm8916_usbin>;
+++};
+++
+++&tlmm {
+++	gpio_keys_default: gpio-keys-default-state {
+++		pins = "gpio107";
+++		function = "gpio";
+++		drive-strength = <2>;
+++		bias-pull-up;
+++	};
+++
+++	usb_id_default: usb-id-default-state {
+++		pins = "gpio110";
+++		function = "gpio";
+++		drive-strength = <2>;
+++		bias-pull-up;
+++	};
+++};
++-- 
++2.43.0
++
+diff --git a/kernel-port/linux-6.12/lk2nd.patch b/kernel-port/linux-6.12/lk2nd.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..f1da3b618b78b07b9aa5d12bfe9e2765d607a917
+--- /dev/null
++++ b/kernel-port/linux-6.12/lk2nd.patch
+@@ -0,0 +1,60 @@
++From db3e068fe938cb6dc3dc823c359e517596b0efe4 Mon Sep 17 00:00:00 2001
++From: Copilot <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 16:46:00 -0800
++Subject: [PATCH] dts: msm8916: add Vizio XR6P10
++
++---
++ .../dts/msm8916/apq8039-vizio-xr6p10.dts      | 28 +++++++++++++++++++
++ lk2nd/device/dts/msm8916/rules.mk             |  1 +
++ 2 files changed, 29 insertions(+)
++ create mode 100644 lk2nd/device/dts/msm8916/apq8039-vizio-xr6p10.dts
++
++diff --git a/lk2nd/device/dts/msm8916/apq8039-vizio-xr6p10.dts b/lk2nd/device/dts/msm8916/apq8039-vizio-xr6p10.dts
++new file mode 100644
++index 0000000..83ceed7
++--- /dev/null
+++++ b/lk2nd/device/dts/msm8916/apq8039-vizio-xr6p10.dts
++@@ -0,0 +1,28 @@
+++// SPDX-License-Identifier: BSD-3-Clause
+++
+++#include <skeleton64.dtsi>
+++#include <lk2nd.dtsi>
+++
+++/ {
+++	qcom,msm-id = <QCOM_ID_MSM8939 0>, <QCOM_ID_APQ8039 0>, <QCOM_ID_MSM8939 0x30000>,
+++		      <QCOM_ID_APQ8039 0x30000>;
+++	qcom,board-id = <QCOM_BOARD_ID(QRD, 1, 0) 7>, <QCOM_BOARD_ID(QRD, 2, 0) 7>;
+++};
+++
+++&lk2nd {
+++	model = "Vizio XR6P10";
+++	compatible = "vizio,xr6p10";
+++
+++	lk2nd,dtb-files = "apq8039-vizio-xr6p10";
+++
+++	panel {
+++		compatible = "vizio,xr6p10-panel", "lk2nd,panel";
+++
+++		qcom,mdss_dsi_auo_nt35596_1080p_video {
+++			compatible = "vizio,xr6p10-auo-nt35596";
+++		};
+++		qcom,mdss_dsi_lg_nt35596_1080p_video {
+++			compatible = "vizio,xr6p10-lg-nt35596";
+++		};
+++	};
+++};
++diff --git a/lk2nd/device/dts/msm8916/rules.mk b/lk2nd/device/dts/msm8916/rules.mk
++index 8632fcc..7076bbe 100644
++--- a/lk2nd/device/dts/msm8916/rules.mk
+++++ b/lk2nd/device/dts/msm8916/rules.mk
++@@ -2,6 +2,7 @@
++ LOCAL_DIR := $(GET_LOCAL_DIR)
++ 
++ ADTBS += \
+++	$(LOCAL_DIR)/apq8039-vizio-xr6p10.dtb \
++ 	$(LOCAL_DIR)/msm8916-qrd-9.dtb \
++ 	$(LOCAL_DIR)/msm8939-qrd-skuk.dtb \
++ 
++-- 
++2.43.0
++
+diff --git a/kernel-port/linux-6.12/test-init.sh b/kernel-port/linux-6.12/test-init.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..1caaa3bf3a6d48fc13ff3247d2bb573738db0e07
+--- /dev/null
++++ b/kernel-port/linux-6.12/test-init.sh
+@@ -0,0 +1,35 @@
++#!/bin/busybox sh
++# XR6P10 64-bit test. Runs from RAM, never writes the eMMC, reboots by itself.
++/bin/busybox --install -s /bin
++export PATH=/bin
++mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp
++mount -t configfs none /sys/kernel/config
++dmesg -n 4
++for d in /dev/mmcblk*; do [ -b $d ] && blockdev --setro $d; done
++
++G=/sys/kernel/config/usb_gadget/g1
++mkdir -p $G/strings/0x409 $G/configs/c.1 $G/functions/acm.usb0
++echo 0x1d6b > $G/idVendor; echo 0x0104 > $G/idProduct
++echo Vizio > $G/strings/0x409/manufacturer; echo "XR6P10 64-bit test" > $G/strings/0x409/product
++echo xr6p10test > $G/strings/0x409/serialnumber
++ln -s $G/functions/acm.usb0 $G/configs/c.1/
++echo "$(ls /sys/class/udc | head -1)" > $G/UDC 2>/tmp/udc
++
++report() {
++  echo "=== XR6P10 64-BIT TEST ==="
++  echo "Kernel  $(uname -r) $(uname -m)"
++  echo "Cores   online $(cat /sys/devices/system/cpu/online) of $(cat /sys/devices/system/cpu/present)"
++  awk '/MemTotal/{printf "Memory  %d MB\n",$2/1024}' /proc/meminfo
++  for b in /sys/block/mmcblk?; do [ -e $b ] && echo "eMMC    $(cat $b/device/name) $(($(cat $b/size)/2048)) MB (read-only)"; done
++  for t in /sys/class/thermal/thermal_zone*; do echo "$(cat $t/type)=$(($(cat $t/temp 2>/dev/null || echo 0)/1000))C"; done | tr '\n' ' '; echo
++  echo "USB     $(cat /sys/class/udc/*/state 2>/dev/null) $(cat /tmp/udc)"
++  for e in /sys/class/extcon/extcon*; do echo "$(cat $e/name): $(cat $e/state | tr '\n' ' ')"; done
++  echo "Uptime  $(cut -d. -f1 /proc/uptime) s, reboots at 900 s (touch /tmp/stay to keep)"
++}
++( while :; do setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done ) &
++( n=0; while :; do printf '\033[2J\033[H' >/dev/tty1; report >/dev/tty1 2>&1; report >/tmp/report 2>&1
++  [ $n = 2 ] && { report; dmesg | grep -iE 'error|fail|warn' | tail -40; } >/dev/console 2>&1
++  n=$((n+1)); sleep 3; done ) &
++sleep 900
++while [ -e /tmp/stay ]; do sleep 10; done
++reboot -f
+diff --git a/kernel-port/linux-6.12/test.config b/kernel-port/linux-6.12/test.config
+new file mode 100644
+index 0000000000000000000000000000000000000000..3deb0d5b9ba08ddb5cf542c0726c8f3163e4acd9
+--- /dev/null
++++ b/kernel-port/linux-6.12/test.config
+@@ -0,0 +1,74 @@
++CONFIG_LOCALVERSION="-xr6p10-test"
++CONFIG_ARCH_QCOM=y
++CONFIG_PINCTRL_MSM8916=y
++CONFIG_MSM_GCC_8939=y
++CONFIG_QCOM_CLK_SMD_RPM=y
++CONFIG_QCOM_A53PLL=y
++CONFIG_QCOM_CLK_APCS_MSM8916=y
++CONFIG_QCOM_APCS_IPC=y
++CONFIG_INTERCONNECT_QCOM=y
++CONFIG_INTERCONNECT_QCOM_MSM8939=y
++CONFIG_RPMSG_QCOM_SMD=y
++CONFIG_QCOM_SMD_RPM=y
++CONFIG_QCOM_RPMPD=y
++CONFIG_QCOM_SMEM=y
++CONFIG_QCOM_SMP2P=y
++CONFIG_QCOM_SMSM=y
++CONFIG_QCOM_SOCINFO=y
++CONFIG_HWSPINLOCK_QCOM=y
++CONFIG_MMC_SDHCI_MSM=y
++CONFIG_SPMI=y
++CONFIG_SPMI_MSM_PMIC_ARB=y
++CONFIG_MFD_SPMI_PMIC=y
++CONFIG_PINCTRL_QCOM_SPMI_PMIC=y
++CONFIG_REGULATOR_QCOM_SMD_RPM=y
++CONFIG_REGULATOR_QCOM_SPMI=y
++CONFIG_INPUT_PM8941_PWRKEY=y
++CONFIG_KEYBOARD_GPIO=y
++CONFIG_POWER_RESET_MSM=y
++CONFIG_EXTCON=y
++CONFIG_EXTCON_USB_GPIO=y
++CONFIG_EXTCON_QCOM_SPMI_MISC=y
++CONFIG_USB=y
++CONFIG_USB_ULPI_BUS=y
++CONFIG_PHY_QCOM_USB_HS=y
++CONFIG_USB_CHIPIDEA=y
++CONFIG_USB_CHIPIDEA_UDC=y
++CONFIG_USB_CHIPIDEA_HOST=y
++CONFIG_USB_CHIPIDEA_MSM=y
++CONFIG_USB_GADGET=y
++CONFIG_USB_CONFIGFS=y
++CONFIG_USB_CONFIGFS_ACM=y
++CONFIG_QCOM_TSENS=y
++CONFIG_QCOM_SPMI_VADC=y
++CONFIG_QCOM_SPMI_TEMP_ALARM=y
++CONFIG_NVMEM_QCOM_QFPROM=y
++CONFIG_PSTORE=y
++CONFIG_PSTORE_CONSOLE=y
++CONFIG_PSTORE_RAM=y
++CONFIG_DRM=y
++CONFIG_DRM_SIMPLEDRM=y
++CONFIG_DRM_FBDEV_EMULATION=y
++CONFIG_FB=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FONTS=y
++CONFIG_FONT_TER16x32=y
++CONFIG_SYSFB_SIMPLEFB=n
++CONFIG_COMPAT=y
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_WLAN=n
++CONFIG_DRM_NOUVEAU=n
++CONFIG_ACPI=n
++CONFIG_PCI=n
++CONFIG_XEN=n
++CONFIG_VIRTUALIZATION=n
++CONFIG_ETHERNET=n
++CONFIG_SCSI=n
++CONFIG_ATA=n
++CONFIG_SOUND=n
++CONFIG_MEDIA_SUPPORT=n
++CONFIG_EFI=n
++CONFIG_DEBUG_INFO_NONE=y
++CONFIG_DEBUG_INFO_BTF=n
++CONFIG_ARM64_VA_BITS_39=y
++CONFIG_CRYPTO_DEV_QCE=n
+-- 
+2.56.1.windows.1
+

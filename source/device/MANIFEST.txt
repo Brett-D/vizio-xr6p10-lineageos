@@ -1,0 +1,63 @@
+XR6P10 device export - ordered original commits and SHA-256
+Upstream https://github.com/deadman96385/android_device_vizio_XR6P10.git
+Base android-6.0 9735ec4bc22907347f4a9951ba5f833dd1a1563a
+Tip a3cf1b1ed95bfd30a0133ca9530426515bd084f1
+
+Original commit series, in application order:
+pie/0001.patch  bcd10bbef9ab03138d2e48e9e5c9704c9dccbb61 XR6P10: add an ARM32 LineageOS 16 bring-up target alongside Omni recovery
+pie/0002.patch  e0d2fc3ec82d75caa0c340a4fc43b225ec2c3fb6 XR6P10: align Pie mount behavior with the stock ramdisk
+pie/0003.patch  37f77612a95087e93b4d0fe2ca8df80c5ea96908 XR6P10: distinguish stock service declarations from captured binaries
+pie/0004.patch  049de39376092582593d0726e250063c6833db90 XR6P10: document verified stock image geometry and service availability
+pie/0005.patch  8480fdf86778621af47e46ce8a6ae6f9b95b909e XR6P10: select the Pie Binder kernel and prepare legacy USB FunctionFS
+pie/0006.patch  05d8285514bacbe10af84a6feca56643bdd9839e XR6P10: gate private Pie hardware support behind explicit feature selection
+pie/0007.patch  7d9ec63f5edd6d8bc2d86b22c76db9a5c9f74992 XR6P10: ship the public RenderScript runtime required by zygote
+pie/0008.patch  5b59647aafad3be268a970cd5024e837610a042e XR6P10: add an offline ARM32 public library and boot dependency check
+pie/0009.patch  ea5a25a2d0b4619c386503dee81be53113c4e262 XR6P10: document the enforcing GPU ramdisk requirement and observed SwiftShader failure
+pie/0010.patch  13ed7a3bc898596caf98ca3b9fafecfd29fc2ef4 XR6P10: reference the GPU-only vendor ramdisk revision
+pie/0011.patch  9e2ecbcd93a5a4268ad86be35c217290b8c38b82 XR6P10: provide a Pie Settings fix for the missing hotspot service
+pie/0012.patch  853a56f986069f096ba4586e2063f3e4b53d846f XR6P10: default Adreno HWUI to OpenGL and retain legacy USB compatibility
+pie/0013.patch  0efc787322605c5c77a566ee9a4bc9cdce11dc21 XR6P10: document the matching GPU and WLAN vendor inputs
+pie/0014.patch  c2ae47ddef3ceb635072df3efcf2f23a6001dba2 XR6P10: wire optional MPU6500 rotation and FT5x06 double-tap wake
+pie/0015.patch  27800aadea87771b3f79a4c63a887662796ea20f XR6P10: document stock motion-triggered ambient display
+pie/0016.patch  223013e75c7ff2b0fc9af8ce309a84bb29c97e4a XR6P10: wire speaker and wired headphone playback for the CAF audio build
+pie/0017.patch  2ca07e13ffcbd3a41775c5752423e32c0d63fa73 XR6P10: integrate TMD27713 adaptive brightness and covered-wake detection
+pie/0018.patch  1ffcd2a0da0bf30e736ee1cb7945507b1ab534c0 XR6P10: add timed-output vibration, AVC decode and stock peripheral features
+pie/0019.patch  1c36412728610810481630303d4793cf7d57103b XR6P10: enable Pronto Bluetooth over SMD with per-device identity and A2DP
+pie/0020.patch  a266ea6c9d8a9f91b736e95d93458de18ca169ce XR6P10: expose the MPU6500 gyroscope and document the combined hardware build
+pie/0021.patch  a3cf1b1ed95bfd30a0133ca9530426515bd084f1 XR6P10: include the stock gauge in the combined build instructions
+pie/0022-working-tree.diff  UNCOMMITTED - current interaction HAL, policy, audio and documentation delta
+arm64-sizing/  SEPARATE - sizing sources and feasibility/health notes, not part of the Pie series
+
+SHA-256  path (excludes this manifest)
+a6c0202ab05e87fdc9dbd7d062e3b7e6c48c546549314d4a9161e455c69e9262  arm64-sizing/device/vizio/XR6P10/Android.bp
+ef5321b7a940fe156780ac69a0108bef66a6bf4225857a6e93f46525875bdc4b  arm64-sizing/device/vizio/XR6P10/AndroidProducts.mk
+bbf6028707c20052db8b1a9c5aa98f25f55e3375e2f39e0553ec81d4f6099831  arm64-sizing/device/vizio/XR6P10/BoardConfig.mk
+979ef41f2cf7067d81dbe1fe58d640707a7659040287b17dcbbd07efafa50803  arm64-sizing/device/vizio/XR6P10/device.mk
+a8e50ccd55a9c747ffc9e0f50ba4100773f01c95790241ec389e2b1b8e32fd74  arm64-sizing/device/vizio/XR6P10/fstab.xr6p10
+dfe01b93e37b09ed297d00e2ef0005d3085033d4e7aa04e5845d8f8063494474  arm64-sizing/device/vizio/XR6P10/init.xr6p10.rc
+abe232e771dbd02f517865552f3300fa7ff7fa6355b0d965d1ae2eb4047a604e  arm64-sizing/device/vizio/XR6P10/lineage_XR6P10.mk
+bca03c52871eacae6e80b3bd46a0126193d688eed031e30b9c571ecdde057281  arm64-sizing/feasibility.txt
+966e21b5e17d8b5c9d98080390b48e51ad69d8f22861260843f1254d975006a9  arm64-sizing/health-contract.txt
+cc93bc9eae96873a6014d4684da25e2d2c43b08bf2d072e9e89dbf31833e588e  pie/0001.patch
+af177656b55dda6734d46d2242d3ed88ed11ffd04147a4736c91bf6d775d14e6  pie/0002.patch
+07c1cd102c3c5c0ff43af2e177648ebc5e034f18d0cb7b676f87ebe6e188d0f4  pie/0003.patch
+0ce528fea2bb5de9a621e73568ad5ac616d98e348a8b8c5ed6164556a216393c  pie/0004.patch
+174fbd131f3607359d98d5eb44ca65c0c5b3be7d0a9f5032af1e45dd447b1503  pie/0005.patch
+4cbe532f86569111d946aaa0bb7c7b2a5a80d4839d87bdf5eb8f0f263da9a601  pie/0006.patch
+b1f7cbc361d1864bfea7bc271b8fa23989eebe59c95f0047800b3d8c5019db59  pie/0007.patch
+6a72e28298c1f151eb0e637388fcbd40a76362770ff68a7bc58a0ace9640a7b6  pie/0008.patch
+843b64e2bc93343a47da1871d3945a3c57fe5c4fccba0bb1c8875f6bac7da205  pie/0009.patch
+8fba7dae2629450322523b03eccbee11fec258e83666477d9fa64ee73beefcf0  pie/0010.patch
+dd7382cfe595e5a991e511da04e38c879b97d57303bf26af0541996975d45287  pie/0011.patch
+51698441b898a61d7611344c9be2ea571f609c088fd2f65befbee3024211e1ae  pie/0012.patch
+aee54664182b83a0b7dc83076a9e6b61dfb6bda3a3e9b142deef3baeeab7a282  pie/0013.patch
+43d3a6a08f57b86e219c1a765ffc2691f325175340d6b5c092f612719b9b055b  pie/0014.patch
+eccbf17fdbecc863628d45f3fdb7a7695e00735d289317f905d4b1c2ffbe339b  pie/0015.patch
+d823ef358da66c94cc80861f47e53d90b00910ab7119567166bd94629898c432  pie/0016.patch
+4bbf09f16b1209ef9e163f4412da96840c91d950c5ce3691c7089dee2e8fbce9  pie/0017.patch
+67670322202ff5e7379b7e57b883a4e43d8a20e15ad54cd1265750a48909709c  pie/0018.patch
+961666c5e9f1f0a53925bb75a9d278bcf545bcfb87b1513138d8e3bb73a3876d  pie/0019.patch
+2bb4d051eadb96d731921d7186057f4abdffe01a7a43eee620a6f3cab7bf8238  pie/0020.patch
+ae49d3ef4344f7385e0f199fdf315b857cb492a47b80e94948f1c975409f138f  pie/0021.patch
+6fac7139bb7c29e3b1becd1e1753c58dd8c72bbc358f192026ee1f5068f4298e  pie/0022-working-tree.diff
+27bc4e416b38d74fcc6ef817fb8555cedce7961847608e31932728c11195e74e  README.txt

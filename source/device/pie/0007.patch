@@ -1,0 +1,25 @@
+From 7d9ec63f5edd6d8bc2d86b22c76db9a5c9f74992 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:24:51 -0800
+Subject: [PATCH 07/21] XR6P10: ship the public RenderScript runtime required
+ by zygote
+
+The minimal product omits generic_no_telephony.mk, which normally pulls in libRS through librs_jni. Install the platform library and its declared CPU fallback dependencies while retaining the Pie public library list.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ device.mk | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/device.mk b/device.mk
+index f212f1ae615b057f01d1b908bec3498ce0879e71..bb2d794cdc152d9524f7e152a251716d8ac7bd2c 100644
+--- a/device.mk
++++ b/device.mk
+@@ -21,6 +21,7 @@ PRODUCT_PACKAGES += \
+     SettingsIntelligence \
+     SystemUI \
+     VpnDialogs \
++    libRS \
+     netutils-wrapper-1.0
+ 
+ PRODUCT_SYSTEM_SERVER_APPS += FusedLocation InputDevices KeyChain

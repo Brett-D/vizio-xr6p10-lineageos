@@ -1,0 +1,157 @@
+From 05d8285514bacbe10af84a6feca56643bdd9839e Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:33:43 -0800
+Subject: [PATCH 06/21] XR6P10: gate private Pie hardware support behind
+ explicit feature selection
+
+Keep software graphics and audio by default. Require generated vendor makefiles only for selected features, and check for the patched kernel headers source before CAF GPU or audio builds.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ BoardConfig.mk | 10 ++++++++++
+ README.md      | 32 +++++++++++++++++++++++++++++++-
+ device.mk      | 23 ++++++++++++++++++-----
+ 3 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 6d38139154133f3e2a444bbe4763d1632d58db62..2df99a63be0dc2fd343052fc9ec1b66c3cd1e4c6 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -66,4 +66,14 @@ TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/rootdir/fstab.qcom
+ BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy
+ DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/manifest.xml
+ USE_XML_AUDIO_POLICY_CONF := 1
++
++ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++include vendor/vizio/XR6P10/BoardConfigVendor.mk
++endif
++
++ifneq ($(filter gpu audio,$(XR6P10_VENDOR_FEATURES)),)
++ifeq ($(wildcard $(TARGET_KERNEL_SOURCE)/Makefile),)
++$(error XR6P10 gpu/audio require the patched kernel source at $(TARGET_KERNEL_SOURCE) for CAF headers)
++endif
++endif
+ endif
+diff --git a/README.md b/README.md
+index 05165201f4a1b6bc51901728fc35f1b3a8dd3440..17ef374730d52e11f8d66502d443313f8f285850 100644
+--- a/README.md
++++ b/README.md
+@@ -26,6 +26,36 @@ instead. Never share the build output directory between the two trees.
+ The Lineage product is registered only when its Wi-Fi tablet configuration
+ is present. The Pie recovery target is not TWRP.
+ 
++## Optional hardware builds
++
++The default build does not require a vendor tree. For private hardware
++builds, use the companion `vendor-port` extractor (local revision `9671820`)
++with a matching stock system image. Its output belongs at
++`vendor/vizio/XR6P10` in the Lineage tree, outside this checkout. Do not
++commit or distribute extracted files.
++
++Set `XR6P10_VENDOR_FEATURES` before lunch and keep it set for the build.
++Start with one feature and use a separate output directory so the
++software-only images remain available. For example:
++
++```sh
++export OUT_DIR=out-xr6p10-battery
++export XR6P10_VENDOR_FEATURES=battery
++source build/envsetup.sh
++lunch lineage_XR6P10-userdebug
++m bootimage recoveryimage systemimage
++```
++
++Supported names are `gpu`, `audio`, `thermal`, `battery` and `wlan`,
++separated by spaces. `gpu` replaces the software graphics stack; `audio`
++replaces the generic primary HAL and its policy. Both need the clean,
++patched kernel source at `kernel/vizio/XR6P10` on a case-sensitive
++filesystem for CAF headers. Leave `TARGET_KERNEL_CONFIG` unset: boot and
++recovery still use the same prebuilt. `thermal`, `battery` and `wlan` do
++not require that source. Only the generated tree supplies `ueventd.qcom.rc`
++and feature-specific policy. Unset both variables before returning to the
++default output and product. These switches are not hardware validation.
++
+ ## Board and storage
+ 
+ Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039
+@@ -92,7 +122,7 @@ USB activation and host authorization remain under platform control.
+ 
+ ## Bring-up order
+ 
+-No proprietary binaries are added to the product. The following are initial
++No proprietary binaries are added to the default product. The following are initial
+ software paths and hardware dependencies, not results of a device test.
+ 
+ The raw stock system image contains `/system/bin/wcnss_service`,
+diff --git a/device.mk b/device.mk
+index 23c31b14a6ab46b4f805787cbac56038ec3027e2..f212f1ae615b057f01d1b908bec3498ce0879e71 100644
+--- a/device.mk
++++ b/device.mk
+@@ -1,5 +1,11 @@
+ LOCAL_PATH := device/vizio/XR6P10
+ 
++# Only require the locally extracted tree when hardware support is requested.
++XR6P10_VENDOR_FEATURES ?=
++ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++$(call inherit-product, vendor/vizio/XR6P10/XR6P10-vendor.mk)
++endif
++
+ # Start below core.mk: no TeleService, Telecom, MmsService or print services.
+ PRODUCT_PACKAGES += \
+     CaptivePortalLogin \
+@@ -39,13 +45,16 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/permissions/tablet.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/tablet.xml \
+     frameworks/native/data/etc/android.hardware.touchscreen.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.touchscreen.xml
+ 
+-# Pie HwcLoader adapts the gralloc framebuffer when no hwcomposer is installed.
+ PRODUCT_PACKAGES += \
+     android.hardware.graphics.allocator@2.0-impl \
+     android.hardware.graphics.allocator@2.0-service \
+     android.hardware.graphics.composer@2.1-impl \
+     android.hardware.graphics.mapper@2.0-impl \
+-    gralloc.default \
++    gralloc.default
++
++# Pie HwcLoader adapts the gralloc framebuffer when no hwcomposer is installed.
++ifeq ($(filter gpu,$(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_PACKAGES += \
+     libEGL_swiftshader \
+     libGLESv1_CM_swiftshader \
+     libGLESv2_swiftshader
+@@ -53,6 +62,7 @@ PRODUCT_PACKAGES += \
+ PRODUCT_PROPERTY_OVERRIDES += \
+     ro.hardware.egl=swiftshader \
+     ro.opengles.version=131072
++endif
+ 
+ PRODUCT_PACKAGES += \
+     android.hardware.keymaster@3.0-impl \
+@@ -64,12 +74,10 @@ PRODUCT_PACKAGES += \
+     lights.msm8916 \
+     power.default
+ 
+-# Keep AudioFlinger running without opening the unvalidated SKUK hardware.
+ PRODUCT_PACKAGES += \
+     android.hardware.audio@2.0-impl \
+     android.hardware.audio@2.0-service \
+     android.hardware.audio.effect@2.0-impl \
+-    audio.primary.default \
+     audio.r_submix.default
+ 
+ PRODUCT_COPY_FILES += \
+@@ -78,10 +86,15 @@ PRODUCT_COPY_FILES += \
+     frameworks/av/media/libstagefright/data/media_codecs_google_video_le.xml:$(TARGET_COPY_OUT_VENDOR)/etc/media_codecs_google_video_le.xml
+ 
+ audio_config := frameworks/av/services/audiopolicy/config
++ifeq ($(filter audio,$(XR6P10_VENDOR_FEATURES)),)
++PRODUCT_PACKAGES += audio.primary.default
++PRODUCT_COPY_FILES += \
++    $(audio_config)/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml
++endif
++
+ PRODUCT_COPY_FILES += \
+     frameworks/av/media/libeffects/data/audio_effects.conf:system/etc/audio_effects.conf \
+     $(audio_config)/audio_policy_configuration_generic.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_configuration.xml \
+-    $(audio_config)/primary_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/primary_audio_policy_configuration.xml \
+     $(audio_config)/r_submix_audio_policy_configuration.xml:$(TARGET_COPY_OUT_VENDOR)/etc/r_submix_audio_policy_configuration.xml \
+     $(audio_config)/audio_policy_volumes.xml:$(TARGET_COPY_OUT_VENDOR)/etc/audio_policy_volumes.xml \
+     $(audio_config)/default_volume_tables.xml:$(TARGET_COPY_OUT_VENDOR)/etc/default_volume_tables.xml

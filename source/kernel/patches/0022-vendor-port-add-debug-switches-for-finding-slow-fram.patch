@@ -1,0 +1,95 @@
+From 2e234994a5693bccbcc3670becf50c23f5d9adbd Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 14:25:14 -0800
+Subject: [PATCH 22/37] vendor-port: add debug switches for finding slow frames
+
+A debug property set from adb shell holds the CPU, GPU or memory at full speed,
+so runs can be compared without root. Nothing changes until one is set.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md                  |  3 +++
+ vendor-port/extractor/src/main.rs      |  1 +
+ vendor-port/init/perf-test.rc          | 31 ++++++++++++++++++++++++++
+ vendor-port/makefiles/XR6P10-vendor.mk |  1 +
+ 4 files changed, 36 insertions(+)
+ create mode 100644 vendor-port/init/perf-test.rc
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index dc8dee44cccd52ba8fd6a36e4bab04ea7c8f2f69..44d0a05dd6805b4ce811d1c27ff330bc081a1345 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -73,6 +73,9 @@ still lower the speed or turn cores off when the tablet is hot.
+ 
+ On debug builds, `/system/etc/init/xr6p10-tracing.rc` mounts debugfs and sets its
+ permissions so that `atrace` works from a normal `adb shell`, without root.
++`/vendor/etc/init/xr6p10-perf-test.rc` lets the shell hold the CPU, GPU or memory at
++full speed for a comparison, for example `setprop debug.xr6p10.cpu max`. It does
++nothing until a property is set.
+ 
+ ## Audio
+ 
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index 6821fd03d3e36dd3be079c106dd7ca98e180fa67..f4f2d27b695ebf4f6c1082386f4369c7edf1e9c9 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -40,6 +40,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "init/audio.rc",
+     "init/battery.rc",
+     "init/cpu.rc",
++    "init/perf-test.rc",
+     "init/thermal.rc",
+     "init/tracing.rc",
+     "init/ueventd.gpu-wlan-audio-bluetooth-video.rc",
+diff --git a/vendor-port/init/perf-test.rc b/vendor-port/init/perf-test.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d0fa1beaeb47fa0650dd806f99d1b532c40b1d56
+--- /dev/null
++++ b/vendor-port/init/perf-test.rc
+@@ -0,0 +1,31 @@
++# Debug builds only: hold one resource at full speed to see whether it causes slow
++# frames. Works from adb shell without root:
++#   setprop debug.xr6p10.cpu max      (then: normal)
++# gpu and mem work the same way. Nothing changes until a property is set, and a
++# reboot restores the defaults. "normal" for the CPUs repeats the values in cpu.rc.
++on property:debug.xr6p10.cpu=max && property:ro.debuggable=1
++    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 1651200
++    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_min_freq 1113600
++
++on property:debug.xr6p10.cpu=normal && property:ro.debuggable=1
++    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq 960000
++    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_min_freq 800000
++
++on property:debug.xr6p10.gpu=max && property:ro.debuggable=1
++    write /sys/class/kgsl/kgsl-3d0/min_pwrlevel 0
++    write /sys/class/kgsl/kgsl-3d0/force_rail_on 1
++    write /sys/class/kgsl/kgsl-3d0/force_clk_on 1
++
++# The driver lowers 9 to the slowest level.
++on property:debug.xr6p10.gpu=normal && property:ro.debuggable=1
++    write /sys/class/kgsl/kgsl-3d0/force_clk_on 0
++    write /sys/class/kgsl/kgsl-3d0/force_rail_on 0
++    write /sys/class/kgsl/kgsl-3d0/min_pwrlevel 9
++
++on property:debug.xr6p10.mem=max && property:ro.debuggable=1
++    write /sys/class/devfreq/qcom,cpubw.64/min_freq 6079
++    write /sys/class/devfreq/qcom,gpubw.61/min_freq 6072
++
++on property:debug.xr6p10.mem=normal && property:ro.debuggable=1
++    write /sys/class/devfreq/qcom,cpubw.64/min_freq 0
++    write /sys/class/devfreq/qcom,gpubw.61/min_freq 0
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index e804b6749f557b1d954f7f7ceea17beed196f5aa..2a7eb59f194d07189bb4ba545365269ffd1c18b1 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -23,6 +23,7 @@ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
+ PRODUCT_COPY_FILES += \
+     $(XR6P10_VENDOR)/init/cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-cpu.rc \
++    $(XR6P10_VENDOR)/init/perf-test.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-perf-test.rc \
+     $(XR6P10_VENDOR)/init/tracing.rc:system/etc/init/xr6p10-tracing.rc
+ endif
+ 
+-- 
+2.56.1.windows.1
+

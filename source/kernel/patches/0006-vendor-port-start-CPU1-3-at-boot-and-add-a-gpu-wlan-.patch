@@ -1,0 +1,110 @@
+From 1bff70e8c052ff37010868a801ac88daab44661a Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 11:50:04 -0800
+Subject: [PATCH 06/37] vendor-port: start CPU1-3 at boot and add a gpu+wlan
+ ueventd file
+
+The bootloader passes boot_cpus=0,4,5,6,7, so three of the four fast cores stay off. Bring them online from /vendor/etc/init, where vendor_init is already allowed to write the files. Install a four-node ueventd.qcom.rc for gpu+wlan, in either order.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md                  |  9 ++++++++-
+ vendor-port/extractor/src/main.rs      |  2 ++
+ vendor-port/init/cpu.rc                |  7 +++++++
+ vendor-port/init/ueventd.gpu-wlan.rc   |  5 +++++
+ vendor-port/makefiles/XR6P10-vendor.mk | 12 +++++++++---
+ 5 files changed, 31 insertions(+), 4 deletions(-)
+ create mode 100644 vendor-port/init/cpu.rc
+ create mode 100644 vendor-port/init/ueventd.gpu-wlan.rc
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 1570333c4176f73399fe202de1074b6fe938397a..9b204666f7b71ac79819f4c0bcb888e3ecfda491 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -44,11 +44,18 @@ last column conditional.
+ the prebuilt kernel image is still the one that boots.
+ 
+ Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
+-own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`. The
++own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`;
++`gpu wlan` adds `/dev/wcnss_wlan` and `/dev/wcnss_ctrl`. The
+ file and the policy are part of the boot ramdisk, so flash the matching `boot.img`
+ and `system.img` together. It has to be in the root directory because `ueventd` starts before
+ `/system` is mounted.
+ 
++Any feature also installs `/vendor/etc/init/xr6p10-cpu.rc`. The bootloader starts
++only CPU0 and CPU4-7, so this turns on the other three fast cores (CPU1-3) at
++boot, as stock does from a script. It needs no extra SELinux rule from `/vendor`;
++the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
++still turn cores off when the tablet is hot.
++
+ ## SELinux
+ 
+ Each enabled feature adds its own small enforcing policy. The policy does not
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index 17b6c3e9e31276e551351fe00c8ba104b5166050..e088c842f2702f95a2e2db3f6b17b383ffc5b1c3 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -29,7 +29,9 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "configs/primary_audio_policy_configuration.xml",
+     "configs/wpa_supplicant_overlay.conf",
+     "init/battery.rc",
++    "init/cpu.rc",
+     "init/thermal.rc",
++    "init/ueventd.gpu-wlan.rc",
+     "init/ueventd.gpu.rc",
+     "init/ueventd.qcom.rc",
+     "init/wlan.rc",
+diff --git a/vendor-port/init/cpu.rc b/vendor-port/init/cpu.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..091ac110a7838a6c73c67b7110de10b6cb4f7624
+--- /dev/null
++++ b/vendor-port/init/cpu.rc
+@@ -0,0 +1,7 @@
++# The bootloader passes boot_cpus=0,4,5,6,7, which leaves three of the four fast
++# cores off. This has to stay in /vendor/etc/init: vendor_init may write these
++# files, while init may not.
++on boot
++    write /sys/devices/system/cpu/cpu1/online 1
++    write /sys/devices/system/cpu/cpu2/online 1
++    write /sys/devices/system/cpu/cpu3/online 1
+diff --git a/vendor-port/init/ueventd.gpu-wlan.rc b/vendor-port/init/ueventd.gpu-wlan.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..84bd95e8cd207324e20a8b80d40a0d6194ddd47d
+--- /dev/null
++++ b/vendor-port/init/ueventd.gpu-wlan.rc
+@@ -0,0 +1,5 @@
++# Installed as /ueventd.qcom.rc when gpu and wlan are the only features.
++/dev/ion                  0664   system     system
++/dev/kgsl-3d0             0666   system     system
++/dev/wcnss_wlan           0660   system     system
++/dev/wcnss_ctrl           0660   system     system
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index 84a435466ab7be979fc2fda5b8ee19ae7aa6f498..64f9642720deca9e9ef193227b4fefb1cc01745b 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -6,12 +6,18 @@ ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
+ $(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
+ endif
+ 
+-# ueventd reads a single /ueventd.qcom.rc, so gpu on its own gets a shorter one.
+-ifeq ($(strip $(XR6P10_VENDOR_FEATURES)),gpu)
++# ueventd reads a single /ueventd.qcom.rc, so gpu and gpu+wlan get shorter ones.
++# sort makes the match independent of the order the features are listed in.
++ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++ifeq ($(sort $(XR6P10_VENDOR_FEATURES)),gpu)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu.rc:root/ueventd.qcom.rc
+-else ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++else ifeq ($(sort $(XR6P10_VENDOR_FEATURES)),gpu wlan)
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu-wlan.rc:root/ueventd.qcom.rc
++else
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/cpu.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-cpu.rc
++endif
+ 
+ PRODUCT_COPY_FILES += $(foreach f,$(filter thermal battery wlan,$(XR6P10_VENDOR_FEATURES)),\
+     $(XR6P10_VENDOR)/init/$(f).rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-$(f).rc)
+-- 
+2.56.1.windows.1
+

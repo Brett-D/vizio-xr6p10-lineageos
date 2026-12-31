@@ -1,0 +1,48 @@
+From f7a8b3a3b8a008203ab9084561597227046b49f7 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:59:31 -0800
+Subject: [PATCH 18/37] Revert "vendor-port: let apps use all four fast cores"
+
+The tablet already shows 0-7 in every cpuset group, so the theory was wrong.
+
+This reverts commit ecd38fb9828507af1def2df50c9c0459291df9a7.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md   | 2 +-
+ vendor-port/init/cpu.rc | 9 ---------
+ 2 files changed, 1 insertion(+), 10 deletions(-)
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 146471c09e07e08dd75e7a88721d7bcd9b7986de..7f0ea8b597764627fc879299663d8e4562a85fb9 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -66,7 +66,7 @@ and `system.img` together. It has to be in the root directory because `ueventd`
+ 
+ Any feature also installs `/vendor/etc/init/xr6p10-cpu.rc`. The bootloader starts
+ only CPU0 and CPU4-7, so this turns on the other three fast cores (CPU1-3) at
+-boot, as stock does from a script, and lets Android's app groups use them. It also replaces the kernel's fixed full-speed
++boot, as stock does from a script. It also replaces the kernel's fixed full-speed
+ governor with stock's `interactive` settings for this chip revision (1.0). It needs no extra SELinux rule from `/vendor`;
+ the same lines in `/init.qcom.rc` would be denied. The kernel's thermal driver can
+ still lower the speed or turn cores off when the tablet is hot.
+diff --git a/vendor-port/init/cpu.rc b/vendor-port/init/cpu.rc
+index 9a5932f0536870cc6f843723c2c19a5e73d802bd..8c845b76002be0ae19b3d1c17a6989a9653ee786 100644
+--- a/vendor-port/init/cpu.rc
++++ b/vendor-port/init/cpu.rc
+@@ -29,12 +29,3 @@ on boot
+     write /sys/devices/system/cpu/cpu1/online 1
+     write /sys/devices/system/cpu/cpu2/online 1
+     write /sys/devices/system/cpu/cpu3/online 1
+-
+-    # Android copied the list of running cores into these groups while CPU1-3 were
+-    # still off, and the kernel keeps to that list. Without this, apps could use
+-    # only one of the four fast cores.
+-    write /dev/cpuset/top-app/cpus 0-7
+-    write /dev/cpuset/foreground/cpus 0-7
+-    write /dev/cpuset/background/cpus 0-7
+-    write /dev/cpuset/system-background/cpus 0-7
+-    write /dev/cpuset/restricted/cpus 0-7
+-- 
+2.56.1.windows.1
+

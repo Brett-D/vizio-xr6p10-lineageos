@@ -1,0 +1,199 @@
+From 8480fdf86778621af47e46ce8a6ae6f9b95b909e Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:22:01 -0800
+Subject: [PATCH 05/21] XR6P10: select the Pie Binder kernel and prepare legacy
+ USB FunctionFS
+
+Keep Omni on the original kernel. Use the separately packed zImage-dtb for both Pie ramdisks, retain the stock initial sleep guard, and let the platform manage USB activation, adb authorization and pstore.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .gitignore                    |  1 +
+ BoardConfig.mk                |  6 ++--
+ README.md                     | 62 +++++++++++++++++++----------------
+ rootdir/init.qcom.rc          | 10 ++++++
+ rootdir/init.recovery.qcom.rc |  1 +
+ 5 files changed, 49 insertions(+), 31 deletions(-)
+ create mode 100644 .gitignore
+
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..d36f73e0625d98400007c1d5029d19e0858f9d63
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1 @@
++/zImage-dtb
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 563b337ef3b7e2fdc76824e50817300276ebc895..6d38139154133f3e2a444bbe4763d1632d58db62 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -13,7 +13,6 @@ TARGET_NO_BOOTLOADER := true
+ TARGET_PLATFORM_DEVICE_BASE := /devices/soc.0/
+ 
+ # Kernel
+-TARGET_PREBUILT_KERNEL := device/vizio/XR6P10/kernel
+ BOARD_KERNEL_BASE := 0x80000000
+ BOARD_KERNEL_PAGESIZE := 2048
+ BOARD_MKBOOTIMG_ARGS := --kernel_offset 0x00008000 --ramdisk_offset 0x01000000 --tags_offset 0x00000100
+@@ -24,6 +23,7 @@ BOARD_HAS_LARGE_FILESYSTEM := true
+ ifeq ($(TARGET_PRODUCT),omni_XR6P10)
+ TARGET_ARCH_VARIANT := armv7-a-neon
+ TARGET_CPU_VARIANT := cortex-a7
++TARGET_PREBUILT_KERNEL := device/vizio/XR6P10/kernel
+ BOARD_KERNEL_CMDLINE := console=ttyHSL0,115200,n8 androidboot.console=ttyHSL0 androidboot.hardware=qcom user_debug=23 msm_rtb.filter=0x3F ehci-hcd.park=3 androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1
+ BOARD_KERNEL_CMDLINE += androidboot.selinux=permissive
+ BOARD_SUPPRESS_SECURE_ERASE := true
+@@ -49,8 +49,10 @@ TARGET_ARCH_VARIANT := armv8-a
+ TARGET_CPU_VARIANT := cortex-a53
+ TARGET_USES_64_BIT_BINDER := false
+ BOARD_USES_QCOM_HARDWARE := true
++# The stock Omni kernel lacks Pie's separate hardware and vendor Binder contexts.
++TARGET_PREBUILT_KERNEL := $(DEVICE_PATH)/zImage-dtb
+ BOARD_KERNEL_IMAGE_NAME := zImage-dtb
+-BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom androidboot.bootdevice=7824900.sdhci
++BOARD_KERNEL_CMDLINE := androidboot.hardware=qcom androidboot.bootdevice=7824900.sdhci lpm_levels.sleep_disabled=1
+ 
+ # XR6P10.03.02.00.04 eMMC capacities, in bytes. Do not generate userdata.img.
+ BOARD_BOOTIMAGE_PARTITION_SIZE := 33554432
+diff --git a/README.md b/README.md
+index da7e1acba208baf2c0394d1fa7973b0b1f19db97..05165201f4a1b6bc51901728fc35f1b3a8dd3440 100644
+--- a/README.md
++++ b/README.md
+@@ -1,8 +1,8 @@
+ # Vizio SmartCast XR6P10
+ 
+ `lineage_XR6P10` is an **experimental LineageOS 16.0 (Android 9) build
+-target, not a bootable release**. The stock kernel lacks the Binder devices
+-required by Pie. Do not flash these outputs. `omni_XR6P10` remains the
++target, not a boot-tested release**. It requires a separate Pie kernel.
++Do not flash these outputs. `omni_XR6P10` remains the
+ standalone TWRP target; its product, fstab files and recovery settings are
+ independent of the Pie ramdisk.
+ 
+@@ -10,12 +10,15 @@ independent of the Pie ramdisk.
+ 
+ Place this checkout at `device/vizio/XR6P10` in a separate, complete Linux
+ LineageOS `lineage-16.0` source tree, including `vendor/lineage`, Lineage
+-policy, the MSM8916 CAF projects and AOSP SwiftShader. From its root:
++policy, the MSM8916 CAF projects and AOSP SwiftShader. Place the packed
++ARM32 Pie kernel at `device/vizio/XR6P10/zImage-dtb` before building.
++It is intentionally not checked in. Do not rename the stock `kernel` to
++satisfy this dependency. From the Lineage root:
+ 
+ ```sh
+ source build/envsetup.sh
+ lunch lineage_XR6P10-userdebug
+-m bootimage systemimage
++m bootimage recoveryimage systemimage
+ ```
+ 
+ For the original Omni tree, use `lunch omni_XR6P10-eng` and `m recoveryimage`
+@@ -52,7 +55,16 @@ fstab uses `nofail` for those three mounts only. Unlike stock, it keeps
+ persist read-only and skips journal replay until calibration access is
+ understood. The `modem` partition name does not imply a cellular radio.
+ 
+-## Kernel gate
++## Kernel inputs
++
++Lineage boot and recovery both use `zImage-dtb`. The first integration
++build is `3.10.108-xr6p10+`, SHA-256
++`7609ce39dca7dc323adb7d96cdd356a072859f4b26f11a11ccdce4397be061dc`.
++It uses [Lineage MSM8916 sources](https://github.com/LineageOS/android_kernel_cyanogen_msm8916/tree/7ac9a15c)
++with the XR6P10 configuration and patches, not an unmodified reference
++kernel. The companion `kernel-port/README.md` at local revision `9f630b2`
++describes how to build and package it with both original P-series DTBs.
++The complete image already includes those DTBs.
+ 
+ The existing `kernel` is a 15,453,686-byte ARM zImage, SHA-256
+ `5e39aac02cfabd963371e6749b95d13671e5245831d2aac9bd7bdfa1e51b84a6`.
+@@ -65,25 +77,18 @@ address `0x80008000`, ramdisk `0x81000000` and tags `0x80000100`. Keep
+ the entire image intact; do not append another DTB. This verifies the
+ packing parameters, not bootloader acceptance of a new image.
+ 
+-1. Obtain the matching Vizio kernel and module sources, including P-series
+-   board changes. Recover the baseline with the kernel source's
+-   `scripts/extract-ikconfig device/vizio/XR6P10/kernel`; `/proc/config.gz`
+-   is disabled. Preserve the panel, touch, battery and board-specific DTs.
+-2. Stock exposes only `/dev/binder`. Backport independent Binder contexts
+-   and scatter/gather transactions, including `BC_TRANSACTION_SG` and
+-   `BC_REPLY_SG`, for [Pie libhwbinder](https://github.com/LineageOS/android_system_libhwbinder/tree/lineage-16.0).
+-   Compare the [MSM8916 driver](https://github.com/LineageOS/android_kernel_cyanogen_msm8916/tree/lineage-16.0/drivers/staging/android);
+-   it is **not** a replacement Vizio kernel. Set
+-   `CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"` after the
+-   backport. Keep `CONFIG_ANDROID_BINDER_IPC_32BIT=y` paired with
+-   `TARGET_USES_64_BIT_BINDER := false`. Symlinks cannot provide distinct
+-   context managers. Check all three service managers before HAL bring-up.
+-3. SELinux policy version 30 matches Pie. Keep enforcement and neverallow
+-   checks on. Stock has seccomp filters, ashmem, ION, sync, ext4 security
+-   labels, swap, zRAM and the in-kernel low-memory killer. `CONFIG_CPUSETS`
+-   and `CONFIG_MEMCG` are off; evaluate enabling both for Pie's process
+-   groups and memory accounting. Check filesystem features, USB gadget
+-   functions and suspend/resume on the rebuilt kernel.
++Stock exposes only `/dev/binder`. The Pie kernel instead configures
++`CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"` and
++`CONFIG_ANDROID_BINDER_IPC_32BIT=y` (protocol 7), paired with
++`TARGET_USES_64_BIT_BINDER := false`. Check all three service managers
++before HAL bring-up. Keep SELinux enforcing, policy version 30 and
++neverallow checks enabled. The Pie kernel enables cpusets but not memcg.
++
++Android and recovery already mount pstore at `/sys/fs/pstore`. Ramoops
++retention across a reboot is unverified. The normal ramdisk prepares
++FunctionFS for the legacy `android_usb` gadget; Lineage recovery handles
++its own mount and alias. Both select synchronous adb I/O for Linux 3.10.
++USB activation and host authorization remain under platform control.
+ 
+ ## Bring-up order
+ 
+@@ -100,15 +105,14 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | --- | --- |
+ | Input | The P-series DT describes a FocalTech FT5446DQS at I2C address `0x38` with five contacts. The kernel includes FT5x06. `ft5x06_ts` and `gpio-keys` maps reflect stock scan codes. Verify touch axes, gestures, virtual keys and wake events. On-screen navigation stays available. |
+ | Display | 1080 x 1920, 400 dpi. Pie's HWC2 framebuffer adapter, `gralloc.default` and ARM SwiftShader target software GLES 2, not stock GLES 3. Check framebuffer posting and the 0-255 LCD backlight with CAF lights. Acceleration needs compatible KGSL firmware, Adreno EGL libraries and matching display HALs; Marshmallow HWC links private `libbinder`, `libmedia` and `libskia` APIs. |
+-| Wi-Fi | Not advertised. Rebuild Pronto WLAN for the new kernel (`CONFIG_MODVERSIONS=y`); the captured `lib/modules/pronto/pronto_wlan.ko` matches only the stock build. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
++| Wi-Fi | Not advertised. Pronto WLAN is built into the Pie kernel; do not load the stock module. Stock runs `wcnss_service` as a one-shot and restarts it after decryption. The `con_mode=5` module load is for factory testing, not normal Wi-Fi. Validate `etc/firmware/wcnss.{mdt,b00..b11}`, `etc/firmware/wlan/prima/WCNSS_cfg.dat` and `etc/wifi/WCNSS_qcom_cfg.ini` before enabling the HAL and supplicant. Stock links the active INI to `/data/misc/wifi` and the NV file and dictionary to `/persist`. Preserve per-device calibration. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+ | Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
+ 
+-Both stock boot and recovery pass `lpm_levels.sleep_disabled=1`. The
+-stock post-boot script contains SoC-specific low-power transitions.
+-Lineage does not run that script or force the initial sleep-disable flag;
+-check early boot stability and suspend on the chosen kernel.
++Lineage retains the stock `lpm_levels.sleep_disabled=1` for initial
++bring-up. Unlike stock it has no post-boot low-power transition yet.
++Do not assess idle battery life until suspend is enabled and validated.
+ 
+ For 2 GiB RAM the product starts with `core_base` plus the Lineage mini
+ Wi-Fi tablet profile, not the phone or full app set. It omits the cellular
+diff --git a/rootdir/init.qcom.rc b/rootdir/init.qcom.rc
+index fad329bfcf715e0529b9b2ee9e662caa19f6e21b..10057952ba7c019ad3d5143930d4cc2d9b5e3cd0 100644
+--- a/rootdir/init.qcom.rc
++++ b/rootdir/init.qcom.rc
+@@ -5,10 +5,20 @@ on early-fs
+ on fs
+     mount_all /fstab.qcom
+ 
++    # Pie's init.usb.rc switches the legacy gadget to adb via this alias.
++    mkdir /dev/usb-ffs 0770 shell shell
++    mkdir /dev/usb-ffs/adb 0770 shell shell
++    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
++    write /sys/class/android_usb/android0/f_ffs/aliases adb
++    setprop sys.usb.ffs.aio_compat 1
++
+ on post-fs
+     swapon_all /fstab.qcom
+ 
+ on boot
++    write /sys/class/android_usb/android0/iSerial ${ro.serialno}
++    write /sys/class/android_usb/android0/iManufacturer ${ro.product.manufacturer}
++    write /sys/class/android_usb/android0/iProduct ${ro.product.model}
+     chown system system /sys/class/leds/lcd-backlight/brightness
+     chmod 0660 /sys/class/leds/lcd-backlight/brightness
+     chown system system /sys/class/leds/button-backlight/brightness
+diff --git a/rootdir/init.recovery.qcom.rc b/rootdir/init.recovery.qcom.rc
+index e725078b65153e8dd7a7af9050d5142ed335073a..9992412b23446b7c9d75ede46fd98668bd4579eb 100644
+--- a/rootdir/init.recovery.qcom.rc
++++ b/rootdir/init.recovery.qcom.rc
+@@ -1,2 +1,3 @@
+ on init
+     symlink /dev/block/platform/soc.0/${ro.boot.bootdevice} /dev/block/bootdevice
++    setprop sys.usb.ffs.aio_compat 1

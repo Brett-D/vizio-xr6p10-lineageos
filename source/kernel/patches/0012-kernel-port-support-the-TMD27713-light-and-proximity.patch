@@ -1,0 +1,577 @@
+From b881e5e23345b741777af4d3f3284853fb381049 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:45:33 -0800
+Subject: [PATCH 12/37] kernel-port: support the TMD27713 light and proximity
+ sensor
+
+Use the APDS9930 driver, which the stock TMD27713 driver was copied from,
+with the stock names and limits. Fix faults that would have stopped
+automatic brightness and pocket checks from working reliably.
+
+Built, but not run on the tablet yet.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/README.md                         |   7 +-
+ ...-the-TMD27713-light-and-proximity-se.patch | 502 ++++++++++++++++++
+ vendor-port/README.md                         |   3 +-
+ 3 files changed, 508 insertions(+), 4 deletions(-)
+ create mode 100644 kernel-port/patches/0008-apds993x-support-the-TMD27713-light-and-proximity-se.patch
+
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+index 67639e24db4a455d752fd6631e45e87c3841b9e6..7519b364aba4a4c2b33e34c8d2880852c3d674ff 100644
+--- a/kernel-port/README.md
++++ b/kernel-port/README.md
+@@ -5,7 +5,7 @@ The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
+ matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
+ kernel with the tablet's own configuration and device trees.
+ 
+-Android 9 boots on the tablet with patches 1-3. Patches 4-7 have been built but
++Android 9 boots on the tablet with patches 1-3. Patches 4-8 have been built but
+ not yet run on it.
+ 
+ | | |
+@@ -53,6 +53,10 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 7. Audio: add Vizio's `Speaker HP Switch` control (`SPK`, `HPH`, `SPKHPH`, `OFF`),
+    which drives the speaker amplifier and the switch between speakers and headphone
+    jack. Also ask the audio DSP for its version again if the first query fails.
++8. Light and proximity: run the TMD27713 with the APDS9930 driver, which the stock
++   driver was copied from. The sensors are `tmd27713-light` and
++   `tmd27713-proximity` in `/sys/class/sensors`. Also fix missing first light
++   readings and a proximity interrupt that could stay off.
+ 
+ ## Notes for the first boot
+ 
+@@ -73,7 +77,6 @@ image that would overlap where the bootloader puts the device tree or ramdisk.
+ 
+ ## Known gaps
+ 
+-- There is no 3.10 driver for the TMD27713 light/proximity sensor.
+ - Lift to wake does not work. Stock sets up the MPU6500's motion interrupt
+   (GPIO 115) even though the device tree has no `invn,use-interrupt`. This
+   driver polls instead, so `MPU6500-accel/enable_wakeup` returns an error.
+diff --git a/kernel-port/patches/0008-apds993x-support-the-TMD27713-light-and-proximity-se.patch b/kernel-port/patches/0008-apds993x-support-the-TMD27713-light-and-proximity-se.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..a72e9878b8d5f6fa9e217f30e729d672e201c77c
+--- /dev/null
++++ b/kernel-port/patches/0008-apds993x-support-the-TMD27713-light-and-proximity-se.patch
+@@ -0,0 +1,502 @@
++From 62f5c1fc6471ccac13d62e1206ddcfd6ce7fa556 Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Wed, 30 Dec 2026 12:43:03 -0800
++Subject: [PATCH] apds993x: support the TMD27713 light and proximity sensor
++
++The Vizio XR6P10 has a TMD27713. It shares registers, chip IDs and
++device tree properties (with the prefix "taos,") with the APDS9930, and
++the stock driver is a renamed copy of this one. Bind to it, and keep the
++stock sensor names and proximity limits (near at 700, far at 600).
++
++Turn on "vreg" too when the device tree has it. Stock ignores it. On this
++tablet it is l17, which the touchscreen and panel also use, so it may be
++off when a pocket check runs with the screen off.
++
++Fix problems that affect automatic brightness and pocket checks:
++- Report the first light value after each start even if it is unchanged,
++  but not before the first conversion is complete.
++- Ignore a repeated proximity disable. It left the interrupt off for good.
++- Clear an old interrupt before enabling proximity, and serialise its
++  enable with the light sensor's.
++- Do not treat a failed read as "near".
++- Stay awake long enough to report a proximity wakeup.
++- Accept a new rate while powered off, and stop the probe if power fails.
++
++Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
++---
++ .../bindings/input/misc/apds993x.txt          |   4 +
++ drivers/misc/apds993x.c                       | 157 +++++++++++++++---
++ 2 files changed, 142 insertions(+), 19 deletions(-)
++
++diff --git a/Documentation/devicetree/bindings/input/misc/apds993x.txt b/Documentation/devicetree/bindings/input/misc/apds993x.txt
++index 5832dd03..f6479ec2 100644
++--- a/Documentation/devicetree/bindings/input/misc/apds993x.txt
+++++ b/Documentation/devicetree/bindings/input/misc/apds993x.txt
++@@ -3,6 +3,8 @@ Avago apds993x and apds990x ambient light + proximity combo driver.
++ Required properties:
++ 
++  - compatible					: Should be "avago,apds9930" or "avago,apds9900".
+++				  or "taos,tmd27713". The TMD27713 uses the prefix
+++				  "taos," instead of "avago," for the properties below.
++  - reg							: i2c slave address of the device.
++  - pinctrl-names				: The pinctrl configration names of this sensor driver. Should be
++ 					"default" and "sleep".
++@@ -26,6 +28,8 @@ Required properties:
++ 
++  Optional properties:
++ 
+++ - vreg-supply					: Extra supply that is on while a sensor is in use.
+++
++  - avago,cross-talk                             : Calibrate the threshold of proximity sensor.
++ 					the cross-talk value is raw data of proximity.
++ 
++diff --git a/drivers/misc/apds993x.c b/drivers/misc/apds993x.c
++index e5e93268..78521e38 100644
++--- a/drivers/misc/apds993x.c
+++++ b/drivers/misc/apds993x.c
++@@ -35,6 +35,7 @@
++ #include <linux/uaccess.h>
++ #include <linux/i2c/apds993x.h>
++ #include <linux/regulator/consumer.h>
+++#include <linux/pm_wakeup.h>
++ #include <linux/of_gpio.h>
++ #include <linux/sensors.h>
++ 
++@@ -62,6 +63,7 @@
++ #define APDS_MAX_CAL	(10 + APDS_CAL_SKIP_COUNT)
++ #define CAL_NUM		99
++ #define CALIBRATE_PS_DELAY	6000 /* us */
+++#define APDS993X_WAKE_MS	500
++ 
++ /* Change History
++  *
++@@ -104,6 +106,7 @@
++ #define APDS993X_REV_REG	0x11
++ #define APDS993X_ID_REG		0x12
++ #define APDS993X_STATUS_REG	0x13
+++#define APDS993X_STATUS_AVALID	0x01
++ #define APDS993X_CH0DATAL_REG	0x14
++ #define APDS993X_CH0DATAH_REG	0x15
++ #define APDS993X_CH1DATAL_REG	0x16
++@@ -233,6 +236,7 @@ struct apds993x_data {
++ 	bool power_on;
++ 	struct regulator *vdd;
++ 	struct regulator *vio;
+++	struct regulator *vreg;		/* optional */
++ 
++ 	/* register configuration*/
++ 	unsigned int enable;
++@@ -277,6 +281,7 @@ struct apds993x_data {
++ 	unsigned int als_threshold_h;	/* high threshold */
++ 	unsigned int als_data;		/* to store ALS data */
++ 	int als_prev_lux;		/* to store previous lux value */
+++	bool als_first_report;		/* report the next lux even if unchanged */
++ 
++ 	unsigned int als_gain;		/* needed for Lux calculation */
++ 	unsigned int als_poll_delay;	/* needed for light sensor polling : micro-second (us) */
++@@ -731,6 +736,8 @@ static inline void apds993x_report_value(struct input_dev *dev,
++ 	ktime_t timestamp;
++ 
++ 	timestamp = ktime_get_boottime();
+++	/* The input core drops unchanged values, but every report here counts. */
+++	input_abs_set_val(dev, code, !value);
++ 	input_report_abs(dev, code, value);
++ 	input_event(dev, EV_SYN, SYN_TIME_SEC,
++ 		ktime_to_timespec(timestamp).tv_sec);
++@@ -742,9 +749,12 @@ static inline void apds993x_report_value(struct input_dev *dev,
++ static void apds993x_change_ps_threshold(struct i2c_client *client)
++ {
++ 	struct apds993x_data *data = i2c_get_clientdata(client);
+++	int pdata;
++ 
++-	data->ps_data =	i2c_smbus_read_word_data(
++-			client, CMD_WORD|APDS993X_PDATAL_REG);
+++	pdata = i2c_smbus_read_word_data(client, CMD_WORD|APDS993X_PDATAL_REG);
+++	if (pdata < 0)
+++		return;
+++	data->ps_data = pdata;
++ 
++ 	if ((data->ps_data > data->pilt) && (data->ps_data >= data->piht)) {
++ 		/* far-to-near detected */
++@@ -947,13 +957,22 @@ static void apds993x_als_polling_work_handler(struct work_struct *work)
++ 			CMD_WORD|APDS993X_CH1DATAL_REG);
++ 	pdata = i2c_smbus_read_word_data(client,
++ 			CMD_WORD|APDS993X_PDATAL_REG);
+++	if (ch0data < 0 || ch1data < 0)
+++		goto restart;
+++	if (data->als_first_report) {
+++		/* The first conversion can end just after the first poll. */
+++		err = i2c_smbus_read_byte_data(client,
+++				CMD_BYTE|APDS993X_STATUS_REG);
+++		if (err < 0 || !(err & APDS993X_STATUS_AVALID))
+++			goto restart;
+++	}
++ 
++ 	luxValue = LuxCalculation(client, ch0data, ch1data);
++ 
++ 	if (luxValue >= 0) {
++ 		luxValue = (luxValue < ALS_MAX_RANGE)
++ 					? luxValue : ALS_MAX_RANGE;
++-		if (luxValue == data->als_prev_lux)
+++		if (luxValue == data->als_prev_lux && !data->als_first_report)
++ 			lux_is_valid = 0;
++ 		else
++ 			data->als_prev_lux = luxValue;
++@@ -1001,9 +1020,11 @@ static void apds993x_als_polling_work_handler(struct work_struct *work)
++ 		pr_info("%s: FAR\n", __func__);
++ 	}
++ 
++-	if (lux_is_valid)
+++	if (lux_is_valid) {
++ 		/* report the lux level */
++ 		apds993x_report_value(data->input_dev_als, ABS_MISC, luxValue);
+++		data->als_first_report = false;
+++	}
++ 
++ 	data->als_data = ch0data;
++ 
++@@ -1044,6 +1065,7 @@ static void apds993x_als_polling_work_handler(struct work_struct *work)
++ 				CMD_BYTE|APDS993X_CONTROL_REG, control_data);
++ 	}
++ 
+++restart:
++ 	/* restart timer */
++ 	queue_delayed_work(apds993x_workqueue,
++ 			&data->als_dwork, msecs_to_jiffies(data->als_poll_delay));
++@@ -1123,6 +1145,8 @@ static irqreturn_t apds993x_interrupt(int vec, void *info)
++ 	struct i2c_client *client=(struct i2c_client *)info;
++ 	struct apds993x_data *data = i2c_get_clientdata(client);
++ 
+++	/* The work is frozen in suspend: stay awake until it has reported. */
+++	pm_wakeup_event(&client->dev, APDS993X_WAKE_MS);
++ 	apds993x_reschedule_work(data, 0);
++ 
++ 	return IRQ_HANDLED;
++@@ -1163,6 +1187,7 @@ static int apds993x_enable_als_sensor(struct i2c_client *client, int val)
++ 
++ 		if (data->enable_als_sensor == 0) {
++ 			data->enable_als_sensor = 1;
+++			data->als_first_report = true;
++ 			/* Power Off */
++ 			apds993x_set_enable(client,0);
++ 
++@@ -1267,7 +1292,11 @@ static int apds993x_set_als_poll_delay(struct i2c_client *client,
++ 	else
++ 		atime_index = APDS993X_ALS_RES_10240;
++ 
++-	ret = apds993x_set_atime(client, apds993x_als_atime_tb[atime_index]);
+++	/* When powered off, apds993x_init_device() writes this later. */
+++	ret = 0;
+++	if (data->enable_als_sensor || data->enable_ps_sensor)
+++		ret = apds993x_set_atime(client,
+++				apds993x_als_atime_tb[atime_index]);
++ 	if (ret >= 0) {
++ 		data->als_atime_index = atime_index;
++ 		pr_debug("poll delay %d, atime_index %d\n",
++@@ -1289,7 +1318,7 @@ static int apds993x_set_als_poll_delay(struct i2c_client *client,
++ }
++ #endif
++ 
++-static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
+++static int __apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ {
++ 	struct apds993x_data *data = i2c_get_clientdata(client);
++ 	struct apds993x_platform_data *pdata = data->platform_data;
++@@ -1307,6 +1336,10 @@ static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ 		return -EBUSY;
++ 	}
++ 
+++	/* A second disable would unbalance the interrupt and its wake count. */
+++	if (val == data->enable_ps_sensor)
+++		return 0;
+++
++ 	if (val == 1) {
++ 		/* turn on p sensor */
++ 		if ((data->enable_als_sensor == 0) &&
++@@ -1328,6 +1361,9 @@ static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ 			/* Power Off */
++ 			apds993x_set_enable(client,0);
++ 
+++			/* An old interrupt would hold the line low: no edge. */
+++			apds993x_set_command(client, 2);
+++
++ 			/* init threshold for proximity */
++ 			apds993x_set_pilt(client,
++ 					apds993x_ps_detection_threshold);
++@@ -1374,6 +1410,7 @@ static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ 			if (data->irq) {
++ 				irq_set_irq_wake(client->irq, 0);
++ 				disable_irq(data->irq);
+++				cancel_delayed_work_sync(&data->dwork);
++ 			}
++ 
++ 			apds993x_set_enable(client, 0x03);
++@@ -1407,6 +1444,7 @@ static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ 			if (data->irq) {
++ 				irq_set_irq_wake(client->irq, 0);
++ 				disable_irq(data->irq);
+++				cancel_delayed_work_sync(&data->dwork);
++ 			}
++ 			apds993x_set_enable(client, 0);
++ #ifdef ALS_POLLING_ENABLED
++@@ -1429,6 +1467,18 @@ static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
++ 	return 0;
++ }
++ 
+++static int apds993x_enable_ps_sensor(struct i2c_client *client, int val)
+++{
+++	struct apds993x_data *data = i2c_get_clientdata(client);
+++	int rc;
+++
+++	mutex_lock(&data->op_mutex);
+++	rc = __apds993x_enable_ps_sensor(client, val);
+++	mutex_unlock(&data->op_mutex);
+++
+++	return rc;
+++}
+++
++ static int apds993x_ps_open(struct inode *inode, struct file *file)
++ {
++ 	return 0;
++@@ -2198,6 +2248,8 @@ static int sensor_regulator_configure(struct apds993x_data *data, bool on)
++ 	int rc;
++ 
++ 	if (!on) {
+++		if (data->vreg)
+++			regulator_put(data->vreg);
++ 
++ 		if (regulator_count_voltages(data->vdd) > 0)
++ 			regulator_set_voltage(data->vdd, 0,
++@@ -2247,6 +2299,19 @@ static int sensor_regulator_configure(struct apds993x_data *data, bool on)
++ 				goto reg_vio_put;
++ 			}
++ 		}
+++
+++		if (of_find_property(data->client->dev.of_node,
+++				"vreg-supply", NULL)) {
+++			data->vreg = regulator_get(&data->client->dev, "vreg");
+++			if (IS_ERR(data->vreg)) {
+++				rc = PTR_ERR(data->vreg);
+++				data->vreg = NULL;
+++				dev_err(&data->client->dev,
+++					"Regulator get failed vreg rc=%d\n",
+++					rc);
+++				goto reg_vio_put;
+++			}
+++		}
++ 	}
++ 
++ 	return 0;
++@@ -2289,6 +2354,8 @@ static int sensor_regulator_power_on(struct apds993x_data *data, bool on)
++ 				goto enable_delay;
++ 			}
++ 		}
+++		if (data->vreg)
+++			regulator_disable(data->vreg);
++ 		return rc;
++ 	} else {
++ 		rc = regulator_enable(data->vdd);
++@@ -2305,6 +2372,18 @@ static int sensor_regulator_power_on(struct apds993x_data *data, bool on)
++ 			regulator_disable(data->vdd);
++ 			return rc;
++ 		}
+++
+++		if (data->vreg) {
+++			rc = regulator_enable(data->vreg);
+++			if (rc) {
+++				dev_err(&data->client->dev,
+++					"Regulator vreg enable failed rc=%d\n",
+++					rc);
+++				regulator_disable(data->vio);
+++				regulator_disable(data->vdd);
+++				return rc;
+++			}
+++		}
++ 	}
++ 
++ enable_delay:
++@@ -2422,11 +2501,29 @@ static int apds993x_pinctrl_init(struct apds993x_data *data)
++ 	return 0;
++ }
++ 
+++static bool apds993x_is_tmd27713(struct i2c_client *client)
+++{
+++	return client->dev.of_node &&
+++		of_device_is_compatible(client->dev.of_node, "taos,tmd27713");
+++}
+++
+++/* The TMD27713 uses the same properties with its own vendor prefix. */
+++static const char *apds993x_prop(struct device *dev, const char *name,
+++		char *buf, size_t size)
+++{
+++	snprintf(buf, size, "%s,%s",
+++		apds993x_is_tmd27713(to_i2c_client(dev)) ? "taos" : "avago",
+++		name);
+++	return buf;
+++}
+++
+++#define PROP(name)	apds993x_prop(dev, name, prop, sizeof(prop))
++ static int sensor_parse_dt(struct device *dev,
++ 		struct apds993x_platform_data *pdata)
++ {
++ 	struct device_node *np = dev->of_node;
++ 	unsigned int tmp;
+++	char prop[40];
++ 	int rc = 0;
++ 
++ 	/* set functions of platform data */
++@@ -2436,7 +2533,7 @@ static int sensor_parse_dt(struct device *dev,
++ 
++ 	/* irq gpio */
++ 	rc = of_get_named_gpio_flags(dev->of_node,
++-			"avago,irq-gpio", 0, NULL);
+++			PROP("irq-gpio"), 0, NULL);
++ 	if (rc < 0) {
++ 		dev_err(dev, "Unable to read irq gpio\n");
++ 		return rc;
++@@ -2444,21 +2541,21 @@ static int sensor_parse_dt(struct device *dev,
++ 	pdata->irq_gpio = rc;
++ 
++ 	/* ps tuning data*/
++-	rc = of_property_read_u32(np, "avago,ps-threshold", &tmp);
+++	rc = of_property_read_u32(np, PROP("ps-threshold"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read ps threshold\n");
++ 		return rc;
++ 	}
++ 	pdata->prox_threshold = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,ps-hysteresis-threshold", &tmp);
+++	rc = of_property_read_u32(np, PROP("ps-hysteresis-threshold"), &tmp);
++ 	 if (rc) {
++ 		dev_err(dev, "Unable to read ps hysteresis threshold\n");
++ 		return rc;
++ 	}
++ 	pdata->prox_hsyteresis_threshold = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,cross-talk", &tmp);
+++	rc = of_property_read_u32(np, PROP("cross-talk"), &tmp);
++ 	if (rc) {
++ 		dev_info(dev, "Unable to read cross_talk use default 100\n");
++ 		pdata->cross_talk = DEFAULT_CROSS_TALK;
++@@ -2466,14 +2563,14 @@ static int sensor_parse_dt(struct device *dev,
++ 		pdata->cross_talk = tmp;
++ 	}
++ 
++-	rc = of_property_read_u32(np, "avago,ps-pulse", &tmp);
+++	rc = of_property_read_u32(np, PROP("ps-pulse"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read ps pulse\n");
++ 		return rc;
++ 	}
++ 	pdata->prox_pulse = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,ps-pgain", &tmp);
+++	rc = of_property_read_u32(np, PROP("ps-pgain"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read ps pgain\n");
++ 		return rc;
++@@ -2481,38 +2578,43 @@ static int sensor_parse_dt(struct device *dev,
++ 	pdata->prox_gain = tmp;
++ 
++ 	/* ALS tuning value */
++-	rc = of_property_read_u32(np, "avago,als-B", &tmp);
+++	rc = of_property_read_u32(np, PROP("als-B"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read apds993x coefficient b\n");
++ 		return rc;
++ 	}
++ 	pdata->als_B = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,als-C", &tmp);
+++	rc = of_property_read_u32(np, PROP("als-C"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read apds993x coefficient c\n");
++ 		return rc;
++ 	}
++ 	pdata->als_C = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,als-D", &tmp);
+++	rc = of_property_read_u32(np, PROP("als-D"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read apds993x coefficient d\n");
++ 		return rc;
++ 	}
++ 	pdata->als_D = tmp;
++ 
++-	rc = of_property_read_u32(np, "avago,ga-value", &tmp);
+++	rc = of_property_read_u32(np, PROP("ga-value"), &tmp);
++ 	if (rc) {
++ 		dev_err(dev, "Unable to read gain value\n");
++ 		return rc;
++ 	}
++ 	pdata->ga_value = tmp;
++ 
++-	pdata->default_cal = of_property_read_bool(np, "avago,default-cal");
+++	pdata->default_cal = of_property_read_bool(np, PROP("default-cal"));
+++
+++	/* Stock always applies the default offset: near at 700, far at 600. */
+++	if (apds993x_is_tmd27713(to_i2c_client(dev)))
+++		pdata->default_cal = true;
++ 
++ 	return 0;
++ }
+++#undef PROP
++ 
++ /*
++  * I2C init/probing/exit functions
++@@ -2593,11 +2695,17 @@ static int apds993x_probe(struct i2c_client *client,
++ 	}
++ 
++ 	/* h/w initialization */
++-	if (pdata->init)
+++	if (pdata->init) {
++ 		err = pdata->init();
+++		if (err)
+++			goto exit_kfree;
+++	}
++ 
++-	if (pdata->power_on)
+++	if (pdata->power_on) {
++ 		err = pdata->power_on(true);
+++		if (err)
+++			goto exit_uninit;
+++	}
++ 
++ 	i2c_set_clientdata(client, data);
++ 
++@@ -2682,6 +2790,8 @@ static int apds993x_probe(struct i2c_client *client,
++ 
++ 	data->input_dev_als->name = "light";
++ 	data->input_dev_ps->name = "proximity";
+++	/* Until the first measurement, nothing is near. */
+++	input_abs_set_val(data->input_dev_ps, ABS_DISTANCE, 1);
++ 
++ 	err = input_register_device(data->input_dev_als);
++ 	if (err) {
++@@ -2736,6 +2846,14 @@ static int apds993x_probe(struct i2c_client *client,
++ 	}
++ 	memset(&data->ps_cdev.cal_result, 0 , sizeof(data->ps_cdev.cal_result));
++ 
+++	if (apds993x_is_tmd27713(client)) {
+++		data->als_cdev.name = "tmd27713-light";
+++		data->als_cdev.vendor = "TAOS";
+++		data->ps_cdev.name = "tmd27713-proximity";
+++		data->ps_cdev.vendor = "TAOS";
+++	}
+++	device_init_wakeup(&client->dev, 1);
+++
++ 	err = sensors_classdev_register(&data->input_dev_als->dev,
++ 			&data->als_cdev);
++ 	if (err) {
++@@ -2819,6 +2937,7 @@ MODULE_DEVICE_TABLE(i2c, apds993x_id);
++ static struct of_device_id apds993X_match_table[] = {
++ 	{ .compatible = "avago,apds9930",},
++ 	{ .compatible = "avago,apds9900",},
+++	{ .compatible = "taos,tmd27713",},
++ 	{ },
++ };
++ 
++-- 
++2.43.0
++
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 69c064f1f4a4cfff72b7b5a08b24541f53a14a96..9f898d6fce313beefdb1d0d7b3756f799a095839 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -100,8 +100,7 @@ read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it
+ - Headphone detection needs `config_useDevInputEventForAudioJack` in the
+   framework overlay.
+ - Not covered: Bluetooth, hardware video decoding, hardware-backed
+-  keys and Vizio's display colour service. The kernel source has no driver for
+-  the light sensor (TMD27713).
++  keys and Vizio's display colour service.
+ 
+ ## What was checked
+ 
+-- 
+2.56.1.windows.1
+

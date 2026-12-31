@@ -1,0 +1,125 @@
+From e07a0ac4685d3a0e6815761310d581c8b0eec3b9 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 09:45:57 -0800
+Subject: [PATCH 03/37] XR6P10: narrow ueventd for gpu and let EGL clients read
+ soc_id
+
+With only gpu enabled, /ueventd.qcom.rc now covers just kgsl-3d0 and ion.
+
+libEGL_adreno.so reads soc_id to choose its driver and silently loads the
+wrong one when the read is denied, so label that file and allow the GL users
+to read it.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ vendor-port/README.md                  | 7 ++++++-
+ vendor-port/extractor/src/main.rs      | 2 ++
+ vendor-port/init/ueventd.gpu.rc        | 3 +++
+ vendor-port/makefiles/XR6P10-vendor.mk | 5 ++++-
+ vendor-port/sepolicy/gpu/driver.te     | 4 ++++
+ vendor-port/sepolicy/gpu/file.te       | 1 +
+ vendor-port/sepolicy/gpu/file_contexts | 1 +
+ 7 files changed, 21 insertions(+), 2 deletions(-)
+ create mode 100644 vendor-port/init/ueventd.gpu.rc
+ create mode 100644 vendor-port/sepolicy/gpu/driver.te
+
+diff --git a/vendor-port/README.md b/vendor-port/README.md
+index 286dc3c392aca316aa7097d2218de4e5ddf73d86..1570333c4176f73399fe202de1074b6fe938397a 100644
+--- a/vendor-port/README.md
++++ b/vendor-port/README.md
+@@ -44,7 +44,9 @@ last column conditional.
+ the prebuilt kernel image is still the one that boots.
+ 
+ Any feature installs `/ueventd.qcom.rc`, so the device tree must not install its
+-own. It has to be in the root directory because `ueventd` starts before
++own. With only `gpu` enabled it covers just `/dev/kgsl-3d0` and `/dev/ion`. The
++file and the policy are part of the boot ramdisk, so flash the matching `boot.img`
++and `system.img` together. It has to be in the root directory because `ueventd` starts before
+ `/system` is mounted.
+ 
+ ## SELinux
+@@ -54,6 +56,9 @@ use `device/qcom/sepolicy-legacy`, which disables neverallow checks on debug
+ builds. Expect some denials on the first hardware run; add rules from
+ the logged denials rather than making a domain permissive.
+ 
++The Adreno loader reads `/sys/devices/soc0/soc_id` to choose its driver. A denied
++read loads the wrong one without an error, so `sepolicy/gpu/driver.te` allows it.
++
+ ## Notes
+ 
+ - Wi-Fi calibration (`WCNSS_qcom_wlan_nv.bin`, `WCNSS_wlan_dictionary.dat`) is
+diff --git a/vendor-port/extractor/src/main.rs b/vendor-port/extractor/src/main.rs
+index bc90bfcdb0ccfc49686ce74cf0800ecb44dc0fe9..17b6c3e9e31276e551351fe00c8ba104b5166050 100644
+--- a/vendor-port/extractor/src/main.rs
++++ b/vendor-port/extractor/src/main.rs
+@@ -30,6 +30,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "configs/wpa_supplicant_overlay.conf",
+     "init/battery.rc",
+     "init/thermal.rc",
++    "init/ueventd.gpu.rc",
+     "init/ueventd.qcom.rc",
+     "init/wlan.rc",
+     "manifests/gpu.xml",
+@@ -38,6 +39,7 @@ const TREE_FILES: &[(&str, &str)] = embed![
+     "sepolicy/battery/device.te",
+     "sepolicy/battery/file_contexts",
+     "sepolicy/battery/vm_bms.te",
++    "sepolicy/gpu/driver.te",
+     "sepolicy/gpu/file.te",
+     "sepolicy/gpu/file_contexts",
+     "sepolicy/gpu/service.te",
+diff --git a/vendor-port/init/ueventd.gpu.rc b/vendor-port/init/ueventd.gpu.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d9bd31f2102288f1a9808e48f25548a89bb14a2
+--- /dev/null
++++ b/vendor-port/init/ueventd.gpu.rc
+@@ -0,0 +1,3 @@
++# Installed as /ueventd.qcom.rc when gpu is the only feature.
++/dev/ion                  0664   system     system
++/dev/kgsl-3d0             0666   system     system
+diff --git a/vendor-port/makefiles/XR6P10-vendor.mk b/vendor-port/makefiles/XR6P10-vendor.mk
+index fdd554445c88076919f2b0d18203cfb0d519a860..84a435466ab7be979fc2fda5b8ee19ae7aa6f498 100644
+--- a/vendor-port/makefiles/XR6P10-vendor.mk
++++ b/vendor-port/makefiles/XR6P10-vendor.mk
+@@ -6,7 +6,10 @@ ifneq ($(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)),)
+ $(error Unknown XR6P10_VENDOR_FEATURES: $(filter-out $(XR6P10_KNOWN_FEATURES),$(XR6P10_VENDOR_FEATURES)))
+ endif
+ 
+-ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
++# ueventd reads a single /ueventd.qcom.rc, so gpu on its own gets a shorter one.
++ifeq ($(strip $(XR6P10_VENDOR_FEATURES)),gpu)
++PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.gpu.rc:root/ueventd.qcom.rc
++else ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
+ PRODUCT_COPY_FILES += $(XR6P10_VENDOR)/init/ueventd.qcom.rc:root/ueventd.qcom.rc
+ endif
+ 
+diff --git a/vendor-port/sepolicy/gpu/driver.te b/vendor-port/sepolicy/gpu/driver.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..c30d356d937b1b27655dc522bbf73d65882afa6a
+--- /dev/null
++++ b/vendor-port/sepolicy/gpu/driver.te
+@@ -0,0 +1,4 @@
++# libEGL_adreno.so picks its driver from soc_id. If it cannot read the file it
++# silently loads the RB driver instead of the ESX one this chip needs. Zygote
++# preloads EGL for apps. system_server can already read every sysfs type.
++allow { appdomain -isolated_app bootanim surfaceflinger zygote } vendor_xr6p10_sysfs_soc_id:file r_file_perms;
+diff --git a/vendor-port/sepolicy/gpu/file.te b/vendor-port/sepolicy/gpu/file.te
+index 29c886071bc0793ad9725f1a738588cf3f56bf7c..cafa2f73b64ea535c7d2bb26c224f061fef5c15b 100644
+--- a/vendor-port/sepolicy/gpu/file.te
++++ b/vendor-port/sepolicy/gpu/file.te
+@@ -1 +1,2 @@
+ type vendor_xr6p10_sysfs_graphics, fs_type, sysfs_type;
++type vendor_xr6p10_sysfs_soc_id, fs_type, sysfs_type;
+diff --git a/vendor-port/sepolicy/gpu/file_contexts b/vendor-port/sepolicy/gpu/file_contexts
+index 4096d5b71ece68e8a792331332451961386dcafc..1d0198f3cf6b8a811d25eeb810a308b1e5d58a10 100644
+--- a/vendor-port/sepolicy/gpu/file_contexts
++++ b/vendor-port/sepolicy/gpu/file_contexts
+@@ -1,4 +1,5 @@
+ /dev/kgsl-3d0                                               u:object_r:gpu_device:s0
++/sys/devices/soc0/soc_id                                    u:object_r:vendor_xr6p10_sysfs_soc_id:s0
+ /sys/devices/virtual/graphics/fb[0-3](/.*)?                 u:object_r:vendor_xr6p10_sysfs_graphics:s0
+ /sys/devices/soc\.0/[0-9a-f]+\.qcom,mdss_mdp/(caps|bw_mode_bitmap)   u:object_r:vendor_xr6p10_sysfs_graphics:s0
+ 
+-- 
+2.56.1.windows.1
+

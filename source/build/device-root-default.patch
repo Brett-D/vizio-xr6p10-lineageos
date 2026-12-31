@@ -1,0 +1,11 @@
+diff --git a/device.mk b/device.mk
+index e5ac22eae868c7f36c96c447d34571d1eb560d4c..eba68b68d57159a7beaf6958bbe1bec4b7c5c796 100644
+--- a/device.mk
++++ b/device.mk
+@@ -4,2 +4,6 @@
+ XR6P10_VENDOR_FEATURES ?=
++ifeq ($(WITH_SU),true)
++PRODUCT_SYSTEM_DEFAULT_PROPERTIES += persist.sys.root_access=0
++endif
++
+ ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)

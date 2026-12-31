@@ -1,0 +1,8 @@
+diff --git a/quickstep/src/com/android/quickstep/views/ShelfScrimView.java b/quickstep/src/com/android/quickstep/views/ShelfScrimView.java
+index 8b5e832453d74aca37037e60e7fac6e970a2120a..490bf094236ae59cf8776bd2885de5ea50120754 100644
+--- a/quickstep/src/com/android/quickstep/views/ShelfScrimView.java
++++ b/quickstep/src/com/android/quickstep/views/ShelfScrimView.java
+@@ -193,2 +193,3 @@
+                 mRemainingScreenPath.op(mTempPath, Op.DIFFERENCE);
++                mRemainingScreenPathValid = true;
+             }

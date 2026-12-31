@@ -1,0 +1,381 @@
+From c2ae47ddef3ceb635072df3efcf2f23a6001dba2 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 12:08:36 -0800
+Subject: [PATCH 14/21] XR6P10: wire optional MPU6500 rotation and FT5x06
+ double-tap wake
+
+Use the Pie multi-HAL with the private native sensor module, and forward the double-tap preference through a device power HAL. Keep polling sensors separate from wake gestures and leave deep idle disabled.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ .gitattributes                                |  2 +
+ BoardConfig.mk                                |  9 ++++
+ README.md                                     | 31 ++++++++++++-
+ device.mk                                     | 26 ++++++++++-
+ keylayout/ft5x06_ts.kl                        |  1 +
+ power/Android.bp                              | 12 +++++
+ .../base/core/res/res/values/config.xml       |  4 ++
+ power/power.c                                 | 46 +++++++++++++++++++
+ power/sepolicy/genfs_contexts                 |  1 +
+ power/sepolicy/hal_power_default.te           |  4 ++
+ power/tap-to-wake.rc                          |  2 +
+ sensors/calmodule.cfg                         |  2 +
+ sensors/hals.conf                             |  1 +
+ sensors/manifest.xml                          | 11 +++++
+ .../SettingsProvider/res/values/defaults.xml  |  4 ++
+ sensors/sensors.rc                            | 18 ++++++++
+ sensors/sepolicy/file_contexts                |  2 +
+ sensors/sepolicy/genfs_contexts               |  1 +
+ sensors/sepolicy/hal_sensors_default.te       |  8 ++++
+ 19 files changed, 181 insertions(+), 4 deletions(-)
+ create mode 100644 power/Android.bp
+ create mode 100644 power/overlay/frameworks/base/core/res/res/values/config.xml
+ create mode 100644 power/power.c
+ create mode 100644 power/sepolicy/genfs_contexts
+ create mode 100644 power/sepolicy/hal_power_default.te
+ create mode 100644 power/tap-to-wake.rc
+ create mode 100644 sensors/calmodule.cfg
+ create mode 100644 sensors/hals.conf
+ create mode 100644 sensors/manifest.xml
+ create mode 100644 sensors/overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+ create mode 100644 sensors/sensors.rc
+ create mode 100644 sensors/sepolicy/file_contexts
+ create mode 100644 sensors/sepolicy/genfs_contexts
+ create mode 100644 sensors/sepolicy/hal_sensors_default.te
+
+diff --git a/.gitattributes b/.gitattributes
+index dce5f03eb1510e3108872a899a0b94849aa3086d..257251525d7044ba4ea45ac2ba60884b44014ac2 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -5,6 +5,8 @@
+ /patches/*.patch text eol=lf
+ /rootdir/* text eol=lf
+ /sepolicy/* text eol=lf
++/sensors/** text eol=lf
++/power/** text eol=lf
+ *.kl text eol=lf
+ *.xml text eol=lf
+ /kernel binary
+diff --git a/BoardConfig.mk b/BoardConfig.mk
+index 2df99a63be0dc2fd343052fc9ec1b66c3cd1e4c6..55223fcac091dc2860eddcbcb8fae0753366d325 100644
+--- a/BoardConfig.mk
++++ b/BoardConfig.mk
+@@ -71,6 +71,15 @@ ifneq ($(strip $(XR6P10_VENDOR_FEATURES)),)
+ include vendor/vizio/XR6P10/BoardConfigVendor.mk
+ endif
+ 
++ifneq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
++DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/sensors/manifest.xml
++BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/sensors/sepolicy
++endif
++
++ifeq ($(XR6P10_TAP_TO_WAKE),true)
++BOARD_SEPOLICY_DIRS += $(DEVICE_PATH)/power/sepolicy
++endif
++
+ ifneq ($(filter gpu audio,$(XR6P10_VENDOR_FEATURES)),)
+ ifeq ($(wildcard $(TARGET_KERNEL_SOURCE)/Makefile),)
+ $(error XR6P10 gpu/audio require the patched kernel source at $(TARGET_KERNEL_SOURCE) for CAF headers)
+diff --git a/README.md b/README.md
+index c4a26aefb4d5db3ea2adf1fcba87b3f0a21bb43b..e1a609a986b49d03fff2641aaf7e975c86e7f4fd 100644
+--- a/README.md
++++ b/README.md
+@@ -94,7 +94,7 @@ lunch lineage_XR6P10-userdebug
+ m bootimage systemimage
+ ```
+ 
+-Supported names are `gpu`, `audio`, `thermal`, `battery` and `wlan`,
++Supported names are `gpu`, `audio`, `thermal`, `battery`, `wlan` and `sensors`,
+ separated by spaces. `gpu` replaces the software graphics stack and
+ selects the OpenGL HWUI renderer at build time. `audio` replaces the
+ generic primary HAL and its policy. Both need the clean,
+@@ -114,6 +114,33 @@ image must contain the Wi-Fi feature XML, HIDL service and manifest,
+ `WCNSS_qcom_wlan_nv.bin` and `WCNSS_wlan_dictionary.dat` as links to
+ the tablet's own read-only `/persist`, not copied calibration data.
+ 
++### Rotation and double-tap wake
++
++For the sensor-capable vendor tree and matching MPU6500/FT5x06 kernel,
++set these before lunch instead of the GPU/WLAN-only selection:
++
++```sh
++export XR6P10_VENDOR_FEATURES='gpu wlan sensors'
++export XR6P10_TAP_TO_WAKE=true
++```
++
++The `sensors` feature needs the private `sensors.native.so`,
++`libcalmodule_common.so` and `libcalmodule_gyroscope.so` under `/vendor/lib`.
++Pie supplies the multi-HAL wrapper and HIDL service. The MPU6500 must
++register `accelerometer` and `gyroscope` input devices and the
++`MPU6500-accel` and `MPU6500-gyro` sensor classes. Only the accelerometer
++feature is declared. Auto-rotate defaults on for new users; existing users
++retain their Display preference. Check `dumpsys sensorservice` for an
++accelerometer and test portrait and landscape on hardware.
++
++The optional power module forwards Android's **Tap to wake** preference
++to `gesture_ft5x06/enable`. This requires firmware gesture support and
++a kernel that emits `KEY_WAKEUP` (143). Verify the switch and actual wake
++with the display off. This is independent of the MPU6500. Neither lift to
++wake nor ambient pickup is advertised: those require a working wake-up
++trigger, not just a polling accelerometer. Keep the initial sleep guard
++and do not include a vendor script that clears it after boot.
++
+ ## Board and storage
+ 
+ Stock reference: XR6P10.03.02.00.04, Android 6.0.1 (API 23), APQ8039
+@@ -200,7 +227,7 @@ not establish Pie ABI compatibility or correct behavior with a new kernel.
+ | Wi-Fi | Advertised only with `wlan`. Pronto is built into the Pie kernel; do not load the stock module. The HAL selects station or AP mode through `/sys/module/wlan/parameters/fwpath`. Verify firmware startup, scanning and association on hardware. |
+ | Audio | Generic primary and remote-submix HALs provide no physical speaker routing. Validate `msm8939-snd-card-skuk`, DSP firmware, `etc/mixer_paths_skuk.xml`, `etc/acdbdata/MTP` and the ACDB loader against a Pie-compatible audio HAL before replacing the generic policy. |
+ | Charging and suspend | Pie `healthd` supplies the backup health instance; `power.default` is not a tuned power HAL. Stock charger-mode init mounts system read-only and requests `vm_bms` and `qcom-post-boot`; successful execution is unverified. Pie's static charger does not replace those vendor functions. Verify BMS readings, thermal management, off-mode charging, screen-off current, deep sleep and wake. |
+-| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 and TMD27713 sensors and Bluetooth are not integrated. |
++| Other hardware | Stock `init.target.rc` explicitly notes no camera module. MPU6500 support is optional. TMD27713 light/proximity and Bluetooth are not integrated. |
+ 
+ Lineage retains the stock `lpm_levels.sleep_disabled=1` for initial
+ bring-up. Unlike stock it has no post-boot low-power transition yet.
+diff --git a/device.mk b/device.mk
+index b7d14a349f957d6b73aec97f7691b93ef432d108..c4799078f3424e7b50664556f324e210945082b0 100644
+--- a/device.mk
++++ b/device.mk
+@@ -75,8 +75,30 @@ PRODUCT_PACKAGES += \
+     android.hardware.light@2.0-service \
+     android.hardware.power@1.0-impl \
+     android.hardware.power@1.0-service \
+-    lights.msm8916 \
+-    power.default
++    lights.msm8916
++
++ifeq ($(XR6P10_TAP_TO_WAKE),true)
++DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/power/overlay
++PRODUCT_PACKAGES += power.XR6P10
++PRODUCT_PROPERTY_OVERRIDES += ro.hardware.power=XR6P10
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/power/tap-to-wake.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-tap-to-wake.rc
++else
++PRODUCT_PACKAGES += power.default
++endif
++
++ifneq ($(filter sensors,$(XR6P10_VENDOR_FEATURES)),)
++DEVICE_PACKAGE_OVERLAYS += $(LOCAL_PATH)/sensors/overlay
++PRODUCT_PACKAGES += \
++    android.hardware.sensors@1.0-impl \
++    android.hardware.sensors@1.0-service \
++    libxml2
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/sensors/hals.conf:$(TARGET_COPY_OUT_VENDOR)/etc/sensors/hals.conf \
++    $(LOCAL_PATH)/sensors/calmodule.cfg:$(TARGET_COPY_OUT_VENDOR)/etc/calmodule.cfg \
++    $(LOCAL_PATH)/sensors/sensors.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/xr6p10-sensors.rc \
++    frameworks/native/data/etc/android.hardware.sensor.accelerometer.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.sensor.accelerometer.xml
++endif
+ 
+ PRODUCT_PACKAGES += \
+     android.hardware.audio@2.0-impl \
+diff --git a/keylayout/ft5x06_ts.kl b/keylayout/ft5x06_ts.kl
+index 116df045c7bdc4b09d6a3f0188b3604346734476..0107a3bc8beee614aea425792961fb0f8bc003d5 100644
+--- a/keylayout/ft5x06_ts.kl
++++ b/keylayout/ft5x06_ts.kl
+@@ -1,4 +1,5 @@
+ key 139 MENU
++key 143 WAKEUP
+ key 158 BACK
+ key 172 HOME
+ key 217 SEARCH
+diff --git a/power/Android.bp b/power/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5cf6300fe785f3daf396e3c794f70c8ff9cef1b
+--- /dev/null
++++ b/power/Android.bp
+@@ -0,0 +1,12 @@
++cc_library_shared {
++    name: "power.XR6P10",
++    vendor: true,
++    relative_install_path: "hw",
++    srcs: ["power.c"],
++    header_libs: ["libhardware_headers"],
++    shared_libs: ["liblog"],
++    cflags: [
++        "-Wall",
++        "-Werror",
++    ],
++}
+diff --git a/power/overlay/frameworks/base/core/res/res/values/config.xml b/power/overlay/frameworks/base/core/res/res/values/config.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4c806b1921924dc862326328759c0caf8de58b5
+--- /dev/null
++++ b/power/overlay/frameworks/base/core/res/res/values/config.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="config_supportDoubleTapWake">true</bool>
++</resources>
+diff --git a/power/power.c b/power/power.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac892bf22b1eb23a9b6bdbcbc3e073a7157bc405
+--- /dev/null
++++ b/power/power.c
+@@ -0,0 +1,46 @@
++#define LOG_TAG "XR6P10Power"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <hardware/power.h>
++#include <log/log.h>
++#include <string.h>
++#include <unistd.h>
++
++static const char gesture_enable[] = "/sys/devices/virtual/gesture/gesture_ft5x06/enable";
++
++// Pie's legacy power wrapper calls init unconditionally.
++static void power_init(struct power_module *module) {
++    (void)module;
++}
++
++static void set_feature(struct power_module *module, feature_t feature, int state) {
++    (void)module;
++    if (feature != POWER_FEATURE_DOUBLE_TAP_TO_WAKE) {
++        return;
++    }
++
++    int fd = TEMP_FAILURE_RETRY(open(gesture_enable, O_WRONLY | O_CLOEXEC));
++    if (fd < 0) {
++        ALOGE("Cannot open %s: %s", gesture_enable, strerror(errno));
++        return;
++    }
++    ssize_t written = TEMP_FAILURE_RETRY(write(fd, state ? "1" : "0", 1));
++    if (written != 1) {
++        ALOGE("Cannot set double tap wake: %s", written < 0 ? strerror(errno) : "short write");
++    }
++    close(fd);
++}
++
++struct power_module HAL_MODULE_INFO_SYM = {
++    .common = {
++        .tag = HARDWARE_MODULE_TAG,
++        .module_api_version = POWER_MODULE_API_VERSION_0_3,
++        .hal_api_version = HARDWARE_HAL_API_VERSION,
++        .id = POWER_HARDWARE_MODULE_ID,
++        .name = "XR6P10 Power HAL",
++        .author = "XR6P10 device maintainers",
++    },
++    .init = power_init,
++    .setFeature = set_feature,
++};
+diff --git a/power/sepolicy/genfs_contexts b/power/sepolicy/genfs_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8ec8b29e8781f0cb8d7f332b2f42171253cefb86
+--- /dev/null
++++ b/power/sepolicy/genfs_contexts
+@@ -0,0 +1 @@
++genfscon sysfs /devices/virtual/gesture/gesture_ft5x06/enable u:object_r:vendor_xr6p10_sysfs_double_tap:s0
+diff --git a/power/sepolicy/hal_power_default.te b/power/sepolicy/hal_power_default.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..d23773372da7785dd26e754dade500a66aa25729
+--- /dev/null
++++ b/power/sepolicy/hal_power_default.te
+@@ -0,0 +1,4 @@
++type vendor_xr6p10_sysfs_double_tap, fs_type, sysfs_type;
++
++allow vendor_init vendor_xr6p10_sysfs_double_tap:file setattr;
++allow hal_power_default vendor_xr6p10_sysfs_double_tap:file { open write };
+diff --git a/power/tap-to-wake.rc b/power/tap-to-wake.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1f5b98ecf83703cb6723ad3b60835de356ef0c1
+--- /dev/null
++++ b/power/tap-to-wake.rc
+@@ -0,0 +1,2 @@
++on post-fs-data
++    chown system system /sys/devices/virtual/gesture/gesture_ft5x06/enable
+diff --git a/sensors/calmodule.cfg b/sensors/calmodule.cfg
+new file mode 100644
+index 0000000000000000000000000000000000000000..6bf0c8c52374910c43a7bed6539e76f57d0a32b8
+--- /dev/null
++++ b/sensors/calmodule.cfg
+@@ -0,0 +1,2 @@
++libcalmodule_common.so
++libcalmodule_gyroscope.so
+diff --git a/sensors/hals.conf b/sensors/hals.conf
+new file mode 100644
+index 0000000000000000000000000000000000000000..9340a0a5daaeed9f1b8d08a3e22291f42213a7f5
+--- /dev/null
++++ b/sensors/hals.conf
+@@ -0,0 +1 @@
++/vendor/lib/sensors.native.so
+diff --git a/sensors/manifest.xml b/sensors/manifest.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a6b6508f32971d4eed1f10fd102d63c66702e9c
+--- /dev/null
++++ b/sensors/manifest.xml
+@@ -0,0 +1,11 @@
++<manifest version="1.0" type="device">
++    <hal format="hidl">
++        <name>android.hardware.sensors</name>
++        <transport>hwbinder</transport>
++        <version>1.0</version>
++        <interface>
++            <name>ISensors</name>
++            <instance>default</instance>
++        </interface>
++    </hal>
++</manifest>
+diff --git a/sensors/overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml b/sensors/overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..28b1f7ebf87b571f4c681e16ae66471a9de63284
+--- /dev/null
++++ b/sensors/overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml
+@@ -0,0 +1,4 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <bool name="def_accelerometer_rotation">true</bool>
++</resources>
+diff --git a/sensors/sensors.rc b/sensors/sensors.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d7c7b5428c3ec367bac97bab57d62f73e060058
+--- /dev/null
++++ b/sensors/sensors.rc
+@@ -0,0 +1,18 @@
++on post-fs-data
++    chown system system /sys/class/sensors/MPU6500-accel/enable
++    chown system system /sys/class/sensors/MPU6500-accel/poll_delay
++    chown system system /sys/class/sensors/MPU6500-accel/max_latency
++    chown system system /sys/class/sensors/MPU6500-accel/flush
++    chown system system /sys/class/sensors/MPU6500-gyro/enable
++    chown system system /sys/class/sensors/MPU6500-gyro/poll_delay
++    chown system system /sys/class/sensors/MPU6500-gyro/max_latency
++    chown system system /sys/class/sensors/MPU6500-gyro/flush
++
++# Same as Pie's service, with the input group for the evdev-backed sub-HAL.
++service vendor.sensors-hal-1-0 /vendor/bin/hw/android.hardware.sensors@1.0-service
++    override
++    class hal
++    user system
++    group system input wakelock
++    capabilities BLOCK_SUSPEND
++    rlimit rtprio 10 10
+diff --git a/sensors/sepolicy/file_contexts b/sensors/sepolicy/file_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..4736e1e0a3e158d13d5afb60eaacee534d04e2d4
+--- /dev/null
++++ b/sensors/sepolicy/file_contexts
+@@ -0,0 +1,2 @@
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+(/.*)?  u:object_r:vendor_xr6p10_sysfs_mpu:s0
++/sys/devices/soc\.0/78b6000\.i2c/i2c-0/0-0068/input/input[0-9]+/MPU6500-(accel|gyro)/(enable|poll_delay|max_latency|flush)  u:object_r:vendor_xr6p10_sysfs_mpu_control:s0
+diff --git a/sensors/sepolicy/genfs_contexts b/sensors/sepolicy/genfs_contexts
+new file mode 100644
+index 0000000000000000000000000000000000000000..6649b8b9ad0b827f49ed0d48ef211fefdf1316ed
+--- /dev/null
++++ b/sensors/sepolicy/genfs_contexts
+@@ -0,0 +1 @@
++genfscon sysfs /class/sensors u:object_r:vendor_xr6p10_sysfs_mpu:s0
+diff --git a/sensors/sepolicy/hal_sensors_default.te b/sensors/sepolicy/hal_sensors_default.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c172fa15e3160e1b353d94e1de15d265585137f
+--- /dev/null
++++ b/sensors/sepolicy/hal_sensors_default.te
+@@ -0,0 +1,8 @@
++type vendor_xr6p10_sysfs_mpu, fs_type, sysfs_type;
++type vendor_xr6p10_sysfs_mpu_control, fs_type, sysfs_type;
++
++allow hal_sensors_default input_device:dir r_dir_perms;
++allow hal_sensors_default input_device:chr_file r_file_perms;
++r_dir_file(hal_sensors_default, vendor_xr6p10_sysfs_mpu)
++allow hal_sensors_default vendor_xr6p10_sysfs_mpu_control:file rw_file_perms;
++allow vendor_init vendor_xr6p10_sysfs_mpu_control:file setattr;

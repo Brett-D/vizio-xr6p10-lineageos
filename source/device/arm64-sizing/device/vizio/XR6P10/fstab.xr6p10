@@ -1,0 +1,3 @@
+# Offline layout only. Never mount Pie userdata, format partitions or repurpose OEM.
+/dev/block/by-name/system   /system              ext4  ro,noload                       wait,first_stage_mount
+/dev/block/by-name/persist  /mnt/vendor/persist  ext4  ro,noload,nodev,nosuid,noexec  wait,nofail

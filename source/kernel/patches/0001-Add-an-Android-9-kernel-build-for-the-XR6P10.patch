@@ -1,0 +1,975 @@
+From 9f630b2d6d2fae172b50c4a83b99fdbf9f81d8e4 Mon Sep 17 00:00:00 2001
+From: Brett-D <5797754+Brett-D@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:19:41 -0800
+Subject: [PATCH 01/37] Add an Android 9 kernel build for the XR6P10
+
+Build LineageOS 3.10.108 with the stock configuration plus the options Android 9 needs, and append the stock Vizio device trees. Not yet booted on hardware.
+
+Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>
+---
+ kernel-port/.gitattributes                    |   2 +
+ kernel-port/README.md                         |  66 ++++++
+ kernel-port/build.sh                          |  51 +++++
+ kernel-port/packager/.gitignore               |   1 +
+ kernel-port/packager/Cargo.lock               | 159 ++++++++++++++
+ kernel-port/packager/Cargo.toml               |   9 +
+ kernel-port/packager/src/main.rs              | 200 ++++++++++++++++++
+ ...nd-to-the-MPU6500-and-make-vlogic-op.patch | 112 ++++++++++
+ ...ep-a-ramoops-log-on-the-Vizio-XR6P10.patch | 101 +++++++++
+ ...-LG-panel-settings-when-the-bootload.patch | 119 +++++++++++
+ kernel-port/xr6p10_pie.config                 |  50 +++++
+ 11 files changed, 870 insertions(+)
+ create mode 100644 kernel-port/.gitattributes
+ create mode 100644 kernel-port/README.md
+ create mode 100644 kernel-port/build.sh
+ create mode 100644 kernel-port/packager/.gitignore
+ create mode 100644 kernel-port/packager/Cargo.lock
+ create mode 100644 kernel-port/packager/Cargo.toml
+ create mode 100644 kernel-port/packager/src/main.rs
+ create mode 100644 kernel-port/patches/0001-input-mpu6050-bind-to-the-MPU6500-and-make-vlogic-op.patch
+ create mode 100644 kernel-port/patches/0002-ARM-msm8916-keep-a-ramoops-log-on-the-Vizio-XR6P10.patch
+ create mode 100644 kernel-port/patches/0003-msm-mdss-use-the-LG-panel-settings-when-the-bootload.patch
+ create mode 100644 kernel-port/xr6p10_pie.config
+
+diff --git a/kernel-port/.gitattributes b/kernel-port/.gitattributes
+new file mode 100644
+index 0000000000000000000000000000000000000000..ecf83dd65acc841a9f6a04e75b784cbfc3ea347a
+--- /dev/null
++++ b/kernel-port/.gitattributes
+@@ -0,0 +1,2 @@
++* text=auto eol=lf
++*.patch -text
+diff --git a/kernel-port/README.md b/kernel-port/README.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a953cac402c5c37b5ea6bd01d6b7d6efd3e14db
+--- /dev/null
++++ b/kernel-port/README.md
+@@ -0,0 +1,66 @@
++# Android 9 kernel for the Vizio XR6P10
++
++The stock kernel (3.10.49) has only the old `/dev/binder`. Android 9 also needs
++`hwbinder` and `vndbinder`, so the stock kernel cannot boot it unchanged. No
++matching Vizio kernel source was found, so this builds the LineageOS 3.10.108
++kernel with the tablet's own configuration and device trees.
++
++**Never booted on a tablet.** Everything below was checked by building and by
++reading the stock images.
++
++| | |
++|---|---|
++| Source | `LineageOS/android_kernel_cyanogen_msm8916`, `lineage-16.0`, commit `7ac9a15c` |
++| Suggested tree path | `kernel/vizio/XR6P10` (only if built in tree; the prebuilt is enough) |
++| Configuration | config embedded in the stock kernel + `xr6p10_pie.config` |
++| Compiler | GCC 4.8 `arm-eabi-` |
++| Output | `zImage-dtb`: ARM32 zImage followed by the two Vizio P-series device trees |
++| Binder | 32-bit protocol 7: `TARGET_USES_64_BIT_BINDER := false`; `binder,hwbinder,vndbinder` |
++| SELinux | policy version up to 30 |
++
++## Build
++
++On Linux:
++
++    kernel-port/build.sh LINUX_DIR kernel OUT_DIR /path/to/arm-eabi-4.8/bin/arm-eabi-
++
++Then, where Rust is installed:
++
++    cargo run --release --manifest-path kernel-port/packager/Cargo.toml -- \
++        pack kernel OUT_DIR/arch/arm/boot/zImage zImage-dtb
++
++`pack` takes the two device trees from the stock `kernel` file and refuses an
++image that would overlap where the bootloader puts the device tree or ramdisk.
++`verify zImage-dtb` repeats the checks. Use the result as
++`TARGET_PREBUILT_KERNEL`, for recovery as well as boot.
++
++## Patches
++
++1. Motion sensor: accept the MPU6500 and make its `vlogic` supply optional.
++2. Keep a crash log in RAM (`ramoops`, 2 MiB at `0x9fe00000`), because the
++   tablet has no accessible serial port.
++3. Panel: the device tree holds settings for both an AUO and an LG panel. Use
++   the LG set when the bootloader reports LG, as the stock kernel does.
++
++## Notes for the first boot
++
++- The bootloader ignores the load addresses in the boot image header. It uses
++  RAM base + `0x8000` (kernel), `0x1e00000` (device tree) and `0x2000000`
++  (ramdisk).
++- Stock boot images are signed. A custom one needs an unlocked bootloader.
++  Unlocking may erase user data; the lock state has not been checked.
++- Keep `lpm_levels.sleep_disabled=1` on the command line, as stock does, until
++  the tablet boots reliably.
++- After a crash, boot a recovery using this kernel, mount pstore and read
++  `/sys/fs/pstore/console-ramoops`. Whether the RAM survives the bootloader is
++  unverified.
++- Wi-Fi is built in, not a module. It starts when `sta` or `ap` is written to
++  `/sys/module/wlan/parameters/fwpath`.
++- Do not use the touch driver's `update_fw` or `force_update_fw` sysfs files.
++  They rewrite the touch controller's firmware.
++
++## Known gaps
++
++- There is no 3.10 driver for the TMD27713 light/proximity sensor.
++- The device tree has two SoC revisions (0 and 3.0). Both are appended, because
++  the tablet's revision is unknown.
+\ No newline at end of file
+diff --git a/kernel-port/build.sh b/kernel-port/build.sh
+new file mode 100644
+index 0000000000000000000000000000000000000000..b0eaee6ac4bc98cb2eda8c349ceb44efed054835
+--- /dev/null
++++ b/kernel-port/build.sh
+@@ -0,0 +1,51 @@
++#!/bin/bash
++# Build the XR6P10 Pie zImage. Usage: build.sh LINUX_DIR STOCK_KERNEL OUT_DIR CROSS_COMPILE_PREFIX
++#
++# LINUX_DIR must be a clean git checkout of LineageOS/android_kernel_cyanogen_msm8916.
++# CROSS_COMPILE_PREFIX must name a GCC 4.8 toolchain, e.g. .../arm-eabi-4.8/bin/arm-eabi-
++set -euo pipefail
++
++BASE_COMMIT=7ac9a15c
++here=$(cd "$(dirname "$0")" && pwd)
++[ $# -eq 4 ] || { sed -n '2,5p' "$0"; exit 2; }
++linux=$(realpath "$1"); stock=$(realpath "$2"); mkdir -p "$3"; out=$(realpath "$3"); cross=$4
++jobs=${JOBS:-$(nproc)}
++
++[ -z "$(git -C "$linux" status --porcelain --untracked-files=no)" ] ||
++	{ echo "error: $linux has local changes" >&2; exit 1; }
++git -C "$linux" checkout -q --detach "$BASE_COMMIT"
++# Fixed identities and dates keep the patched commit, and so the version string, reproducible.
++GIT_COMMITTER_NAME=xr6p10 GIT_COMMITTER_EMAIL=xr6p10@localhost \
++	git -C "$linux" am -q --committer-date-is-author-date "$here"/patches/*.patch
++
++# The stock config is embedded in the stock kernel; it is not copied into this repository.
++python3 - "$stock" "$out/stock.config" <<'EOF'
++import sys, zlib
++data = open(sys.argv[1], "rb").read()
++image = zlib.decompressobj(31).decompress(data[data.index(b"\x1f\x8b\x08\0"):])
++start = image.index(b"IKCFG_ST") + 8
++open(sys.argv[2], "wb").write(zlib.decompressobj(31).decompress(image[start:]))
++EOF
++
++export ARCH=arm KBUILD_BUILD_USER=xr6p10 KBUILD_BUILD_HOST=build
++KBUILD_BUILD_TIMESTAMP=$(git -C "$linux" log -1 --format=%cd --date=iso-strict-local)
++export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_VERSION=1
++# CC is given explicitly to bypass the tree's Python 2 compiler wrapper.
++mk() { make -C "$linux" -j"$jobs" O="$out" CROSS_COMPILE="$cross" CC="${cross}gcc" HOSTCFLAGS="-O2 -fcommon -w" "$@"; }
++
++(cd "$linux" && scripts/kconfig/merge_config.sh -m -O "$out" "$out/stock.config" "$here/xr6p10_pie.config" >/dev/null)
++mk olddefconfig >/dev/null
++missing=0
++while read -r line; do
++	case $line in
++	CONFIG_*=n) line="# ${line%=n} is not set" ;;
++	CONFIG_* | "# CONFIG_"*" is not set") ;;
++	*) continue ;;
++	esac
++	grep -qxF "$line" "$out/.config" || { echo "error: not applied: $line" >&2; missing=1; }
++done < <(tr -d '\r' <"$here/xr6p10_pie.config")
++[ $missing -eq 0 ]
++
++mk zImage
++sha256sum "$out/arch/arm/boot/zImage"
++echo "Next: cargo run --manifest-path $here/packager/Cargo.toml -- pack $stock $out/arch/arm/boot/zImage zImage-dtb"
+\ No newline at end of file
+diff --git a/kernel-port/packager/.gitignore b/kernel-port/packager/.gitignore
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea8c4bf7f35f6f77f75d92ad8ce8349f6e81ddba
+--- /dev/null
++++ b/kernel-port/packager/.gitignore
+@@ -0,0 +1 @@
++/target
+diff --git a/kernel-port/packager/Cargo.lock b/kernel-port/packager/Cargo.lock
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c70e05188baefd820720b6d878db5b85b0ca569
+--- /dev/null
++++ b/kernel-port/packager/Cargo.lock
+@@ -0,0 +1,159 @@
++# This file is automatically @generated by Cargo.
++# It is not intended for manual editing.
++version = 4
++
++[[package]]
++name = "adler2"
++version = "2.0.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
++
++[[package]]
++name = "adler32furious"
++version = "0.1.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
++
++[[package]]
++name = "block-buffer"
++version = "0.10.4"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
++dependencies = [
++ "generic-array",
++]
++
++[[package]]
++name = "cfg-if"
++version = "1.0.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
++
++[[package]]
++name = "cpufeatures"
++version = "0.2.17"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280"
++dependencies = [
++ "libc",
++]
++
++[[package]]
++name = "crc32fast"
++version = "1.5.6"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
++dependencies = [
++ "cfg-if",
++]
++
++[[package]]
++name = "crypto-common"
++version = "0.1.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a"
++dependencies = [
++ "generic-array",
++ "typenum",
++]
++
++[[package]]
++name = "digest"
++version = "0.10.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
++dependencies = [
++ "block-buffer",
++ "crypto-common",
++]
++
++[[package]]
++name = "flate2"
++version = "1.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
++dependencies = [
++ "crc32fast",
++ "miniz_oxide",
++ "sirocco",
++ "zlib-rs",
++]
++
++[[package]]
++name = "generic-array"
++version = "0.14.7"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
++dependencies = [
++ "typenum",
++ "version_check",
++]
++
++[[package]]
++name = "libc"
++version = "0.2.192"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
++
++[[package]]
++name = "miniz_oxide"
++version = "0.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
++dependencies = [
++ "adler2",
++ "simd-adler32",
++]
++
++[[package]]
++name = "sha2"
++version = "0.10.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
++dependencies = [
++ "cfg-if",
++ "cpufeatures",
++ "digest",
++]
++
++[[package]]
++name = "simd-adler32"
++version = "0.3.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
++
++[[package]]
++name = "sirocco"
++version = "0.4.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
++dependencies = [
++ "adler32furious",
++ "crc32fast",
++]
++
++[[package]]
++name = "typenum"
++version = "1.20.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
++
++[[package]]
++name = "version_check"
++version = "0.9.5"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
++
++[[package]]
++name = "xr6p10-kernel"
++version = "0.1.0"
++dependencies = [
++ "flate2",
++ "sha2",
++]
++
++[[package]]
++name = "zlib-rs"
++version = "0.6.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
+diff --git a/kernel-port/packager/Cargo.toml b/kernel-port/packager/Cargo.toml
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4d8c3df51327315d6a17892912068e1894d8e69
+--- /dev/null
++++ b/kernel-port/packager/Cargo.toml
+@@ -0,0 +1,9 @@
++[package]
++name = "xr6p10-kernel"
++version = "0.1.0"
++edition = "2021"
++license = "Apache-2.0"
++
++[dependencies]
++flate2 = "1"
++sha2 = "0.10"
+diff --git a/kernel-port/packager/src/main.rs b/kernel-port/packager/src/main.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..32f17a8cafa3b8f8bec6914589415760fcbdb5db
+--- /dev/null
++++ b/kernel-port/packager/src/main.rs
+@@ -0,0 +1,200 @@
++//! Builds and checks the XR6P10 `zImage-dtb`: a new zImage followed by the two
++//! device trees Vizio ships for this board, taken from the stock kernel.
++
++use flate2::read::GzDecoder;
++use sha2::{Digest, Sha256};
++use std::{env, fs, io::Read, process::exit};
++
++type Res<T> = Result<T, String>;
++
++const STOCK_SHA256: &str = "5e39aac02cfabd963371e6749b95d13671e5245831d2aac9bd7bdfa1e51b84a6";
++const BOARD_MODEL: &[u8] = b"VIZIO-PSERIES";
++const FDT_MAGIC: [u8; 4] = [0xd0, 0x0d, 0xfe, 0xed];
++
++// aboot ignores the boot header and always uses these offsets from the start of RAM.
++const KERNEL_OFFSET: usize = 0x8000;
++const TAGS_OFFSET: usize = 0x1e0_0000;
++const RAMDISK_OFFSET: usize = 0x200_0000;
++// Stack and malloc space the ARM decompressor needs after its own image.
++const DECOMPRESSOR_SLACK: usize = 0x2_0000;
++
++const REQUIRED_CONFIG: &[&str] = &[
++    "CONFIG_ANDROID_BINDER_IPC_32BIT=y",
++    "CONFIG_ANDROID_BINDER_DEVICES=\"binder,hwbinder,vndbinder\"",
++    "CONFIG_SDCARD_FS=y",
++    "CONFIG_CPUSETS=y",
++    "CONFIG_SECURITY_SELINUX=y",
++    "CONFIG_PRONTO_WLAN=y",
++    "CONFIG_USB_G_ANDROID=y",
++    "CONFIG_REGULATOR_FAN53555=y",
++    "CONFIG_AUTO_ZRELADDR=y",
++];
++
++fn le32(data: &[u8], at: usize) -> Res<usize> {
++    let bytes = data.get(at..at + 4).ok_or("file is truncated")?;
++    Ok(u32::from_le_bytes(bytes.try_into().unwrap()) as usize)
++}
++
++fn find(data: &[u8], needle: &[u8]) -> Option<usize> {
++    data.windows(needle.len()).position(|w| w == needle)
++}
++
++/// Splits a `zImage-dtb` the way aboot does: the zImage header gives the offset of
++/// the first device tree, and the rest follow back to back.
++fn split(kernel: &[u8]) -> Res<(&[u8], Vec<&[u8]>)> {
++    if le32(kernel, 0x24)? != 0x016f_2818 {
++        return Err("not an ARM zImage".into());
++    }
++    let end = le32(kernel, 0x2c)?
++        .checked_sub(le32(kernel, 0x28)?)
++        .filter(|end| *end <= kernel.len())
++        .ok_or("the zImage header gives an invalid size")?;
++    let mut trees = Vec::new();
++    let mut at = end;
++    while at < kernel.len() {
++        let header = kernel.get(at..at + 8).ok_or("trailing data after the last DTB")?;
++        if header[..4] != FDT_MAGIC {
++            return Err(format!("no device tree at offset {at:#x}"));
++        }
++        let size = u32::from_be_bytes(header[4..].try_into().unwrap()) as usize;
++        if size < 40 {
++            return Err(format!("invalid device tree size at offset {at:#x}"));
++        }
++        trees.push(kernel.get(at..at + size).ok_or("the last DTB is truncated")?);
++        at += size;
++    }
++    Ok((&kernel[..end], trees))
++}
++
++fn gunzip_at(data: &[u8], at: usize) -> Option<Vec<u8>> {
++    let mut out = Vec::new();
++    GzDecoder::new(&data[at..]).read_to_end(&mut out).ok()?;
++    Some(out)
++}
++
++fn decompress(zimage: &[u8]) -> Res<Vec<u8>> {
++    (0..zimage.len().saturating_sub(3))
++        .filter(|&i| zimage[i..i + 3] == [0x1f, 0x8b, 8])
++        .find_map(|i| gunzip_at(zimage, i).filter(|image| image.len() > 1 << 20))
++        .ok_or_else(|| "no gzip kernel found in the zImage".into())
++}
++
++fn embedded_config(image: &[u8]) -> Res<String> {
++    let at = find(image, b"IKCFG_ST").ok_or("the kernel has no embedded configuration")?;
++    let config = gunzip_at(image, at + 8).ok_or("the embedded configuration is damaged")?;
++    String::from_utf8(config).map_err(|e| e.to_string())
++}
++
++fn check_layout(zimage: usize, image: usize, largest_tree: usize) -> Res<()> {
++    // The decompressor moves itself past the unpacked kernel before unpacking it.
++    let end = KERNEL_OFFSET + image + zimage + DECOMPRESSOR_SLACK;
++    if end > TAGS_OFFSET {
++        return Err(format!("unpacking reaches {end:#x}, over the device tree at {TAGS_OFFSET:#x}"));
++    }
++    if TAGS_OFFSET + largest_tree + 0x1_0000 > RAMDISK_OFFSET {
++        return Err("the device tree reaches the ramdisk".into());
++    }
++    Ok(())
++}
++
++fn verify(kernel: &[u8]) -> Res<()> {
++    let (zimage, trees) = split(kernel)?;
++    if trees.len() != 2 || trees.iter().any(|t| find(t, BOARD_MODEL).is_none()) {
++        return Err(format!("expected the 2 Vizio device trees, found {} trees", trees.len()));
++    }
++    let image = decompress(zimage)?;
++    let config = embedded_config(&image)?;
++    let missing: Vec<_> = REQUIRED_CONFIG
++        .iter()
++        .filter(|want| !config.lines().any(|line| line == **want))
++        .collect();
++    if !missing.is_empty() {
++        return Err(format!("missing configuration: {missing:?}"));
++    }
++    check_layout(zimage.len(), image.len(), trees.iter().map(|t| t.len()).max().unwrap())?;
++    println!(
++        "ok: zImage {} bytes, Image {} bytes, {} device trees, sha256 {:x}",
++        zimage.len(),
++        image.len(),
++        trees.len(),
++        Sha256::digest(kernel)
++    );
++    Ok(())
++}
++
++fn pack(stock: &[u8], new: &[u8]) -> Res<Vec<u8>> {
++    if format!("{:x}", Sha256::digest(stock)) != STOCK_SHA256 {
++        return Err("the stock kernel does not match the known XR6P10 image".into());
++    }
++    let (_, trees) = split(stock)?;
++    let (zimage, _) = split(new)?;
++    let mut out = zimage.to_vec();
++    for tree in trees.into_iter().filter(|t| find(t, BOARD_MODEL).is_some()) {
++        out.extend_from_slice(tree);
++    }
++    verify(&out)?;
++    Ok(out)
++}
++
++fn run(args: &[String]) -> Res<()> {
++    let read = |path: &String| fs::read(path).map_err(|e| format!("{path}: {e}"));
++    match args {
++        [cmd, stock, zimage, out] if cmd == "pack" => {
++            let kernel = pack(&read(stock)?, &read(zimage)?)?;
++            fs::write(out, kernel).map_err(|e| format!("{out}: {e}"))
++        }
++        [cmd, kernel] if cmd == "verify" => verify(&read(kernel)?),
++        _ => Err("usage: xr6p10-kernel pack STOCK_KERNEL ZIMAGE OUTPUT | verify ZIMAGE_DTB".into()),
++    }
++}
++
++fn main() {
++    if let Err(error) = run(&env::args().skip(1).collect::<Vec<_>>()) {
++        eprintln!("error: {error}");
++        exit(1);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn tree(size: u32) -> Vec<u8> {
++        let mut t = vec![0; size as usize];
++        t[..4].copy_from_slice(&FDT_MAGIC);
++        t[4..8].copy_from_slice(&size.to_be_bytes());
++        t
++    }
++
++    fn zimage() -> Vec<u8> {
++        let mut z = vec![0; 64];
++        z[0x24..0x28].copy_from_slice(&0x016f_2818u32.to_le_bytes());
++        z[0x2c..0x30].copy_from_slice(&64u32.to_le_bytes());
++        z
++    }
++
++    #[test]
++    fn splits_appended_trees() {
++        let kernel = [zimage(), tree(48), tree(100)].concat();
++        let (z, trees) = split(&kernel).unwrap();
++        assert_eq!((z.len(), trees[0].len(), trees[1].len()), (64, 48, 100));
++    }
++
++    #[test]
++    fn rejects_damaged_trees() {
++        let mut short = [zimage(), tree(100)].concat();
++        short.pop();
++        assert!(split(&short).is_err());
++        assert!(split(&[zimage(), tree(48), vec![0; 16]].concat()).is_err());
++        let mut zero = [zimage(), tree(48)].concat();
++        zero[68..72].fill(0);
++        assert!(split(&zero).is_err());
++    }
++
++    #[test]
++    fn rejects_kernels_that_overwrite_the_device_tree() {
++        assert!(check_layout(7_288_168, 18_834_452, 190_779).is_ok());
++        assert!(check_layout(13_000_000, 18_834_452, 190_779).is_err());
++        assert!(check_layout(7_288_168, 18_834_452, 2 << 20).is_err());
++    }
++}
+\ No newline at end of file
+diff --git a/kernel-port/patches/0001-input-mpu6050-bind-to-the-MPU6500-and-make-vlogic-op.patch b/kernel-port/patches/0001-input-mpu6050-bind-to-the-MPU6500-and-make-vlogic-op.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..1fe71e8c2d5e4736b44c6dc09cdefb36e0656135
+--- /dev/null
++++ b/kernel-port/patches/0001-input-mpu6050-bind-to-the-MPU6500-and-make-vlogic-op.patch
+@@ -0,0 +1,112 @@
++From 5276bbc85bf795b523361e1690bd4301b2de28fc Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Tue, 29 Dec 2026 22:02:53 -0800
++Subject: [PATCH 1/3] input: mpu6050: bind to the MPU6500 and make vlogic
++ optional
++
++The driver already supports the MPU6500 register layout but only matches the MPU6050. The Vizio XR6P10 device tree describes an invn,mpu6500 with vdd-supply alone, so add the match entries and tolerate a missing vlogic supply.
++---
++ drivers/input/misc/mpu6050.c | 29 ++++++++++++++++++++---------
++ 1 file changed, 20 insertions(+), 9 deletions(-)
++
++diff --git a/drivers/input/misc/mpu6050.c b/drivers/input/misc/mpu6050.c
++index 2e5f2cdd..b456ed68 100644
++--- a/drivers/input/misc/mpu6050.c
+++++ b/drivers/input/misc/mpu6050.c
++@@ -365,7 +365,7 @@ static int mpu6050_power_ctl(struct mpu6050_sensor *sensor, bool on)
++ 			return rc;
++ 		}
++ 
++-		rc = regulator_enable(sensor->vlogic);
+++		rc = sensor->vlogic ? regulator_enable(sensor->vlogic) : 0;
++ 		if (rc) {
++ 			dev_err(&sensor->client->dev,
++ 				"Regulator vlogic enable failed rc=%d\n", rc);
++@@ -379,7 +379,8 @@ static int mpu6050_power_ctl(struct mpu6050_sensor *sensor, bool on)
++ 				dev_err(&sensor->client->dev,
++ 					"Regulator vi2c enable failed rc=%d\n",
++ 					rc);
++-				regulator_disable(sensor->vlogic);
+++				if (sensor->vlogic)
+++					regulator_disable(sensor->vlogic);
++ 				regulator_disable(sensor->vdd);
++ 				return rc;
++ 			}
++@@ -410,7 +411,7 @@ static int mpu6050_power_ctl(struct mpu6050_sensor *sensor, bool on)
++ 			return rc;
++ 		}
++ 
++-		rc = regulator_disable(sensor->vlogic);
+++		rc = sensor->vlogic ? regulator_disable(sensor->vlogic) : 0;
++ 		if (rc) {
++ 			dev_err(&sensor->client->dev,
++ 				"Regulator vlogic disable failed rc=%d\n", rc);
++@@ -461,7 +462,13 @@ static int mpu6050_power_init(struct mpu6050_sensor *sensor)
++ 		}
++ 	}
++ 
++-	sensor->vlogic = regulator_get(&sensor->client->dev, "vlogic");
+++	/* Boards with a single supply rail do not describe vlogic */
+++	if (sensor->client->dev.of_node &&
+++	    !of_find_property(sensor->client->dev.of_node,
+++			      "vlogic-supply", NULL))
+++		sensor->vlogic = NULL;
+++	else
+++		sensor->vlogic = regulator_get(&sensor->client->dev, "vlogic");
++ 	if (IS_ERR(sensor->vlogic)) {
++ 		ret = PTR_ERR(sensor->vlogic);
++ 		dev_err(&sensor->client->dev,
++@@ -469,7 +476,7 @@ static int mpu6050_power_init(struct mpu6050_sensor *sensor)
++ 		goto reg_vdd_set_vtg;
++ 	}
++ 
++-	if (regulator_count_voltages(sensor->vlogic) > 0) {
+++	if (sensor->vlogic && regulator_count_voltages(sensor->vlogic) > 0) {
++ 		ret = regulator_set_voltage(sensor->vlogic,
++ 				MPU6050_VLOGIC_MIN_UV,
++ 				MPU6050_VLOGIC_MAX_UV);
++@@ -501,10 +508,11 @@ static int mpu6050_power_init(struct mpu6050_sensor *sensor)
++ 
++ reg_vi2c_put:
++ 	regulator_put(sensor->vi2c);
++-	if (regulator_count_voltages(sensor->vlogic) > 0)
+++	if (sensor->vlogic && regulator_count_voltages(sensor->vlogic) > 0)
++ 		regulator_set_voltage(sensor->vlogic, 0, MPU6050_VLOGIC_MAX_UV);
++ reg_vlogic_put:
++-	regulator_put(sensor->vlogic);
+++	if (sensor->vlogic)
+++		regulator_put(sensor->vlogic);
++ reg_vdd_set_vtg:
++ 	if (regulator_count_voltages(sensor->vdd) > 0)
++ 		regulator_set_voltage(sensor->vdd, 0, MPU6050_VDD_MAX_UV);
++@@ -517,9 +525,10 @@ static int mpu6050_power_deinit(struct mpu6050_sensor *sensor)
++ {
++ 	int ret = 0;
++ 
++-	if (regulator_count_voltages(sensor->vlogic) > 0)
+++	if (sensor->vlogic && regulator_count_voltages(sensor->vlogic) > 0)
++ 		regulator_set_voltage(sensor->vlogic, 0, MPU6050_VLOGIC_MAX_UV);
++-	regulator_put(sensor->vlogic);
+++	if (sensor->vlogic)
+++		regulator_put(sensor->vlogic);
++ 	if (regulator_count_voltages(sensor->vdd) > 0)
++ 		regulator_set_voltage(sensor->vdd, 0, MPU6050_VDD_MAX_UV);
++ 	regulator_put(sensor->vdd);
++@@ -3472,12 +3481,14 @@ static UNIVERSAL_DEV_PM_OPS(mpu6050_pm, mpu6050_suspend, mpu6050_resume, NULL);
++ 
++ static const struct i2c_device_id mpu6050_ids[] = {
++ 	{ "mpu6050", 0 },
+++	{ "mpu6500", 0 },
++ 	{ }
++ };
++ MODULE_DEVICE_TABLE(i2c, mpu6050_ids);
++ 
++ static const struct of_device_id mpu6050_of_match[] = {
++ 	{ .compatible = "invn,mpu6050", },
+++	{ .compatible = "invn,mpu6500", },
++ 	{ },
++ };
++ MODULE_DEVICE_TABLE(of, mpu6050_of_match);
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0002-ARM-msm8916-keep-a-ramoops-log-on-the-Vizio-XR6P10.patch b/kernel-port/patches/0002-ARM-msm8916-keep-a-ramoops-log-on-the-Vizio-XR6P10.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..d961fd37d4c4521f6486f6fc748ce4c5fdc0430c
+--- /dev/null
++++ b/kernel-port/patches/0002-ARM-msm8916-keep-a-ramoops-log-on-the-Vizio-XR6P10.patch
+@@ -0,0 +1,101 @@
++From 40aa549e40aced5df263b08172185c21f8c56bbd Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Tue, 29 Dec 2026 22:09:15 -0800
++Subject: [PATCH 2/3] ARM: msm8916: keep a ramoops log on the Vizio XR6P10
++
++The tablet has no accessible UART and boots with its stock device tree, which has no ramoops node. Reserve 2 MiB at 0x9fe00000 when that tree is in use and register the ramoops device from board code.
++---
++ arch/arm/mach-msm/board-8916.c | 60 ++++++++++++++++++++++++++++++++++
++ 1 file changed, 60 insertions(+)
++
++diff --git a/arch/arm/mach-msm/board-8916.c b/arch/arm/mach-msm/board-8916.c
++index 6d4495dc..546a3946 100644
++--- a/arch/arm/mach-msm/board-8916.c
+++++ b/arch/arm/mach-msm/board-8916.c
++@@ -16,6 +16,10 @@
++ #include <linux/of_platform.h>
++ #include <linux/of_fdt.h>
++ #include <linux/of_irq.h>
+++#include <linux/memblock.h>
+++#include <linux/platform_device.h>
+++#include <linux/pstore_ram.h>
+++#include <linux/sizes.h>
++ #include <asm/mach/arch.h>
++ #include <soc/qcom/socinfo.h>
++ #include <mach/board.h>
++@@ -28,9 +32,64 @@
++ #include "board-dt.h"
++ #include "platsmp.h"
++ 
+++#ifdef CONFIG_PSTORE_RAM
+++/*
+++ * The XR6P10 has no accessible UART and its device tree is used unmodified, so
+++ * the log region is set up here. It is clear of the regions fixed by that tree
+++ * and of the bootloader's image, tags and ramdisk addresses.
+++ */
+++#define XR6P10_RAMOOPS_BASE	0x9fe00000
+++#define XR6P10_RAMOOPS_SIZE	SZ_2M
+++
+++static struct ramoops_platform_data xr6p10_ramoops_data = {
+++	.mem_address	= XR6P10_RAMOOPS_BASE,
+++	.mem_size	= XR6P10_RAMOOPS_SIZE,
+++	.record_size	= SZ_128K,
+++	.console_size	= SZ_1M,
+++	.pmsg_size	= SZ_128K,
+++	.dump_oops	= 1,
+++};
+++
+++static struct platform_device xr6p10_ramoops = {
+++	.name	= "ramoops",
+++	.id	= -1,
+++	.dev	= {
+++		.platform_data = &xr6p10_ramoops_data,
+++	},
+++};
+++
+++static bool xr6p10_ramoops_reserved __initdata;
+++
+++static void __init xr6p10_ramoops_reserve(void)
+++{
+++	const char *model = of_get_flat_dt_prop(of_get_flat_dt_root(), "model",
+++						NULL);
+++
+++	if (!model || !strstr(model, "VIZIO-PSERIES"))
+++		return;
+++	if (!memblock_is_region_memory(XR6P10_RAMOOPS_BASE,
+++				       XR6P10_RAMOOPS_SIZE) ||
+++	    memblock_is_region_reserved(XR6P10_RAMOOPS_BASE,
+++					XR6P10_RAMOOPS_SIZE))
+++		return;
+++	xr6p10_ramoops_reserved = !memblock_remove(XR6P10_RAMOOPS_BASE,
+++						   XR6P10_RAMOOPS_SIZE);
+++}
+++
+++static void __init xr6p10_ramoops_init(void)
+++{
+++	if (xr6p10_ramoops_reserved)
+++		platform_device_register(&xr6p10_ramoops);
+++}
+++#else
+++static inline void xr6p10_ramoops_reserve(void) { }
+++static inline void xr6p10_ramoops_init(void) { }
+++#endif
+++
++ static void __init msm8916_dt_reserve(void)
++ {
++ 	of_scan_flat_dt(dt_scan_for_memory_reserve, NULL);
+++	xr6p10_ramoops_reserve();
++ }
++ 
++ static void __init msm8916_map_io(void)
++@@ -72,6 +131,7 @@ static void __init msm8916_init(void)
++ 		pr_err("%s: socinfo_init() failed\n", __func__);
++ 
++ 	msm8916_add_drivers();
+++	xr6p10_ramoops_init();
++ }
++ 
++ static const char *msm8916_dt_match[] __initconst = {
++-- 
++2.43.0
++
+diff --git a/kernel-port/patches/0003-msm-mdss-use-the-LG-panel-settings-when-the-bootload.patch b/kernel-port/patches/0003-msm-mdss-use-the-LG-panel-settings-when-the-bootload.patch
+new file mode 100644
+index 0000000000000000000000000000000000000000..e9fb30f2b563533a54cc9eb93944136cb142a47c
+--- /dev/null
++++ b/kernel-port/patches/0003-msm-mdss-use-the-LG-panel-settings-when-the-bootload.patch
+@@ -0,0 +1,119 @@
++From c2e6836afd673954278a3d3e8f499d00e323b2af Mon Sep 17 00:00:00 2001
++From: Copilot App <223556219+Copilot@users.noreply.github.com>
++Date: Tue, 29 Dec 2026 22:17:20 -0800
++Subject: [PATCH 3/3] msm: mdss: use the LG panel settings when the bootloader
++ reports LG
++
++The Vizio XR6P10 ships with AUO or LG NT35596 panels, described by one device tree node whose LG timings and init commands have an -lg suffix. The stock kernel picks them from the panel name in mdss_mdp.panel=. Do the same; other panel nodes have no -lg properties and are unaffected.
++---
++ drivers/video/msm/mdss/mdss_dsi_panel.c | 52 ++++++++++++++++++++-----
++ 1 file changed, 43 insertions(+), 9 deletions(-)
++
++diff --git a/drivers/video/msm/mdss/mdss_dsi_panel.c b/drivers/video/msm/mdss/mdss_dsi_panel.c
++index a9f9360b..ad51ab30 100644
++--- a/drivers/video/msm/mdss/mdss_dsi_panel.c
+++++ b/drivers/video/msm/mdss/mdss_dsi_panel.c
++@@ -1669,6 +1669,30 @@ static void mdss_dsi_set_lane_clamp_mask(struct mipi_panel_info *mipi)
++ }
++ 
++ 
+++/*
+++ * Some trees describe two panel vendors in one node: the plain properties for
+++ * the first and "-lg" ones for LG. The bootloader detects the panel and names
+++ * it on the command line.
+++ */
+++static bool mdss_dsi_is_lg_variant(struct device_node *np)
+++{
+++	struct mdss_util_intf *util = mdss_get_util_intf();
+++	struct mdss_panel_cfg *cfg;
+++
+++	if (!of_find_property(np, "qcom,mdss-dsi-on-command-lg", NULL))
+++		return false;
+++	if (!util || !util->panel_intf_type)
+++		return false;
+++
+++	cfg = util->panel_intf_type(MDSS_PANEL_INTF_DSI);
+++	if (IS_ERR_OR_NULL(cfg))
+++		return false;
+++
+++	pr_info("%s: bootloader panel %s\n", __func__, cfg->arg_cfg);
+++	return !strnstr(cfg->arg_cfg, "auo", sizeof(cfg->arg_cfg)) &&
+++		strnstr(cfg->arg_cfg, "lg", sizeof(cfg->arg_cfg));
+++}
+++
++ static int mdss_panel_parse_dt(struct device_node *np,
++ 			struct mdss_dsi_ctrl_pdata *ctrl_pdata)
++ {
++@@ -1677,6 +1701,7 @@ static int mdss_panel_parse_dt(struct device_node *np,
++ 	const char *data;
++ 	static const char *pdest;
++ 	struct mdss_panel_info *pinfo = &(ctrl_pdata->panel_data.panel_info);
+++	bool lg = mdss_dsi_is_lg_variant(np);
++ 
++ 	rc = of_property_read_u32(np, "qcom,mdss-dsi-panel-width", &tmp);
++ 	if (rc) {
++@@ -1765,17 +1790,22 @@ static int mdss_panel_parse_dt(struct device_node *np,
++ 				__func__);
++ 		pinfo->pdest = DISPLAY_1;
++ 	}
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-h-front-porch", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-h-front-porch-lg" :
+++				"qcom,mdss-dsi-h-front-porch", &tmp);
++ 	pinfo->lcdc.h_front_porch = (!rc ? tmp : 6);
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-h-back-porch", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-h-back-porch-lg" :
+++				"qcom,mdss-dsi-h-back-porch", &tmp);
++ 	pinfo->lcdc.h_back_porch = (!rc ? tmp : 6);
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-h-pulse-width", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-h-pulse-width-lg" :
+++				"qcom,mdss-dsi-h-pulse-width", &tmp);
++ 	pinfo->lcdc.h_pulse_width = (!rc ? tmp : 2);
++ 	rc = of_property_read_u32(np, "qcom,mdss-dsi-h-sync-skew", &tmp);
++ 	pinfo->lcdc.hsync_skew = (!rc ? tmp : 0);
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-v-back-porch", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-v-back-porch-lg" :
+++				"qcom,mdss-dsi-v-back-porch", &tmp);
++ 	pinfo->lcdc.v_back_porch = (!rc ? tmp : 6);
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-v-front-porch", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-v-front-porch-lg" :
+++				"qcom,mdss-dsi-v-front-porch", &tmp);
++ 	pinfo->lcdc.v_front_porch = (!rc ? tmp : 6);
++ 	rc = of_property_read_u32(np, "qcom,mdss-dsi-v-pulse-width", &tmp);
++ 	pinfo->lcdc.v_pulse_width = (!rc ? tmp : 2);
++@@ -1928,9 +1958,11 @@ static int mdss_panel_parse_dt(struct device_node *np,
++ 	pinfo->mipi.data_lane3 = of_property_read_bool(np,
++ 		"qcom,mdss-dsi-lane-3-state");
++ 
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-t-clk-pre", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-t-clk-pre-lg" :
+++				"qcom,mdss-dsi-t-clk-pre", &tmp);
++ 	pinfo->mipi.t_clk_pre = (!rc ? tmp : 0x24);
++-	rc = of_property_read_u32(np, "qcom,mdss-dsi-t-clk-post", &tmp);
+++	rc = of_property_read_u32(np, lg ? "qcom,mdss-dsi-t-clk-post-lg" :
+++				"qcom,mdss-dsi-t-clk-post", &tmp);
++ 	pinfo->mipi.t_clk_post = (!rc ? tmp : 0x03);
++ 
++ 	pinfo->mipi.rx_eot_ignore = of_property_read_bool(np,
++@@ -1957,7 +1989,8 @@ static int mdss_panel_parse_dt(struct device_node *np,
++ 	pinfo->clk_rate = (!rc ? tmp : 0);
++ 	rc = of_property_read_u32(np, "qcom,mdss-mdp-transfer-time-us", &tmp);
++ 	pinfo->mdp_transfer_time_us = (!rc ? tmp : DEFAULT_MDP_TRANSFER_TIME);
++-	data = of_get_property(np, "qcom,mdss-dsi-panel-timings", &len);
+++	data = of_get_property(np, lg ? "qcom,mdss-dsi-panel-timings-lg" :
+++				"qcom,mdss-dsi-panel-timings", &len);
++ 	if ((!data) || (len != 12)) {
++ 		pr_err("%s:%d, Unable to read Phy timing settings",
++ 		       __func__, __LINE__);
++@@ -1992,7 +2025,8 @@ static int mdss_panel_parse_dt(struct device_node *np,
++ 		"qcom,mdss-dsi-reset-sequence");
++ 
++ 	mdss_dsi_parse_dcs_cmds(np, &ctrl_pdata->on_cmds,
++-		"qcom,mdss-dsi-on-command", "qcom,mdss-dsi-on-command-state");
+++		lg ? "qcom,mdss-dsi-on-command-lg" : "qcom,mdss-dsi-on-command",
+++		"qcom,mdss-dsi-on-command-state");
++ 
++ 	mdss_dsi_parse_dcs_cmds(np, &ctrl_pdata->post_panel_on_cmds,
++ 		"qcom,mdss-dsi-post-panel-on-command", NULL);
++-- 
++2.43.0
++
+diff --git a/kernel-port/xr6p10_pie.config b/kernel-port/xr6p10_pie.config
+new file mode 100644
+index 0000000000000000000000000000000000000000..5319be6b59c4442d5c7ca3e2f755b8ed122c9c5a
+--- /dev/null
++++ b/kernel-port/xr6p10_pie.config
+@@ -0,0 +1,50 @@
++# Android 9 additions on top of the stock XR6P10 configuration (IKCONFIG).
++CONFIG_LOCALVERSION="-xr6p10"
++# CONFIG_LOCALVERSION_AUTO is not set
++
++# Binder: independent contexts, protocol 7 (32-bit)
++CONFIG_ANDROID_BINDER_IPC=y
++CONFIG_ANDROID_BINDER_IPC_32BIT=y
++CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"
++
++# Framework requirements
++CONFIG_IKCONFIG_PROC=y
++CONFIG_CPUSETS=y
++CONFIG_SDCARD_FS=y
++CONFIG_UID_CPUTIME=y
++CONFIG_SECURITY_PERF_EVENTS_RESTRICT=y
++CONFIG_INET_DIAG_DESTROY=y
++CONFIG_IP_MULTICAST=y
++CONFIG_IP_NF_MATCH_RPFILTER=y
++CONFIG_IP6_NF_MATCH_RPFILTER=y
++CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
++CONFIG_NET_KEY=y
++CONFIG_INET_IPCOMP=y
++CONFIG_ARCH_MMAP_RND_BITS=16
++# CONFIG_SYSVIPC is not set
++# CONFIG_ANDROID_LOGGER is not set
++
++# Pronto WLAN built in; avoids the stock module and its symbol versions
++CONFIG_PRONTO_WLAN=y
++CONFIG_PRIMA_WLAN_LFR=y
++CONFIG_PRIMA_WLAN_OKC=y
++CONFIG_PRIMA_WLAN_11AC_HIGH_TP=y
++CONFIG_WLAN_FEATURE_11W=y
++CONFIG_WLAN_OFFLOAD_PACKETS=y
++CONFIG_QCOM_TDLS=y
++CONFIG_QCOM_VOWIFI_11R=y
++CONFIG_ENABLE_LINUX_REG=y
++
++# Sensors: the mpu6050 driver also handles the MPU6500 fitted here
++CONFIG_SENSORS_MPU6050=y
++
++# The stock host-touch shim registers a second, unused touch device
++# CONFIG_INPUT_HBTP_INPUT is not set
++
++# No accessible UART: keep the previous boot's log in RAM.
++CONFIG_PSTORE=y
++CONFIG_PSTORE_CONSOLE=y
++CONFIG_PSTORE_PMSG=y
++CONFIG_PSTORE_RAM=y
++# Warm-reset so that log survives a panic or reboot.
++CONFIG_MSM_PRESERVE_MEM=y
+-- 
+2.56.1.windows.1
+
